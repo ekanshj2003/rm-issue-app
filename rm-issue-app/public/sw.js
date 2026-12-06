@@ -1,6 +1,6 @@
 // Service worker: keeps the app's screens on the device so it opens fast like an installed app.
 // Data (/api) is never cached — slips and BOMs always come live from the server.
-const CACHE = 'rm-issue-v7';
+const CACHE = 'rm-issue-v8';
 const SHELL = ['/', '/index.html', '/app.js', '/styles.css', '/print.html', '/logo.png', '/offline.html',
   '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png'];
 

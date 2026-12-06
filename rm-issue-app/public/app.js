@@ -297,7 +297,7 @@ async function viewSlip(id) {
     try { await api('POST', `/api/slips/${s.id}/restore`, {}); toast('Slip restored'); route(); } catch (e) { toast(e.message, true); }
   } }, 'Restore slip') : null;
   const del = canDo('delete') ? h('button', { class: 'btn danger', onclick: async () => {
-    if (!confirm(`Delete slip ${s.slip_no} for good? This cannot be undone. (Cancelling keeps a record — use that unless the slip was made by mistake.)`)) return;
+    if (!confirm(`Delete slip ${s.slip_no} for good? This cannot be undone, and its number will be given to the next new slip. (Cancelling keeps the slip and its number — use that unless the slip was made by mistake.)`)) return;
     try { await api('DELETE', '/api/admin/slips/' + s.id); toast('Slip deleted'); location.hash = '#/slips'; } catch (e) { toast(e.message, true); }
   } }, 'Delete slip') : null;
   const who = (txt, mine) => h('span', { class: 'pill' + (mine ? '' : ' off'), style: 'margin-left:8px;text-transform:none;letter-spacing:0' }, mine ? 'You can edit' : txt);

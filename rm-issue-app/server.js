@@ -463,9 +463,16 @@ async function main() {
     if (!lines.length) throw bad('This product has no BOM yet. Ask the admin to add it.');
     const prefix = (await getSettings()).slip_prefix ?? 'RMI-';
     const id = await db.tx(async (t) => {
-      // Atomic counter: concurrent slips never get the same number.
-      const seq = await t.get("UPDATE settings SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'slip_seq' RETURNING value");
-      const slipNo = `${prefix}${String(Number(seq.value)).padStart(4, '0')}`;
+      // Slip number: the lowest number freed by a deleted slip is used again first, so the sequence has no gaps;
+      // otherwise the next number. Touching the counter row first makes two slips at the same moment wait their turn.
+      const seq = Number((await t.get("UPDATE settings SET value = value WHERE key = 'slip_seq' RETURNING value")).value) || 0;
+      const used = new Set((await t.all('SELECT slip_no FROM slips')).map(r => r.slip_no)
+        .filter(n => n.startsWith(prefix) && /^\d+$/.test(n.slice(prefix.length))).map(n => Number(n.slice(prefix.length))));
+      // Cancelled slips stay in the table, so their numbers are never handed out again.
+      let next = 1;
+      while (used.has(next)) next++;
+      if (next > seq) await t.run("UPDATE settings SET value = ? WHERE key = 'slip_seq'", [String(next)]);
+      const slipNo = `${prefix}${String(next).padStart(4, '0')}`;
       const at = now();
       const sid = (await t.run(`INSERT INTO slips (slip_no, product_id, category, product_name, size, format_no, std_weight_g,
           planned_qty, slip_date, shift, time_of_issue, machine, issued_from, brand_sku, batch_no, operator, created_by, created_at, updated_at)

@@ -26,7 +26,7 @@ Slip status: **Planned** → **Issued** (store has entered issued qty) → **Com
 
 Safeguards:
 - Every change to a slip, BOM, material, user or setting is recorded (who, when, old → new). Each slip has a History panel; Admin sees everything under **Activity**, including deleted slips.
-- Slip numbers come from a counter and are never reused, even after a delete.
+- Slip numbers: a deleted slip's number is given to the next new slip, so there are no gaps. A cancelled slip keeps its number for good.
 - If two people edit the same slip, the second save is stopped with "Reload" so nobody overwrites another person's work.
 - Numbers are checked: no negatives, returned can't exceed issued, waste can't exceed net consumed, the production report needs material issued first.
 - Cancelled slips can't be edited and are left out of the Consumption report.
