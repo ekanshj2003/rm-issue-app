@@ -4,17 +4,50 @@ Admin keeps a **BOM master** for every product and size. Staff choose a product 
 calculates the raw material required from the BOM and prints the **RM Issue Slip** (A4, one page) with the
 "Qty required" column filled in.
 
-## Who sees what
+## Who can do what
 
-| | Staff | Admin |
-| --- | --- | --- |
-| Make, fill and print slips | Yes | Yes |
-| See Qty required on a slip | Yes | Yes |
-| BOM master (qty per 1,000 pcs, wastage %) | **No** | Yes |
-| Materials list, users, settings, backup | No | Yes |
-| Delete a slip | No | Yes |
+| | Admin | Plant Manager | Store Manager |
+| --- | --- | --- | --- |
+| BOM master, materials, settings, activity log | Yes | No | No |
+| Users: add, edit, change role, disable, set passwords | Yes | No | No |
+| Change own password | Yes | No (ask Admin) | No (ask Admin) |
+| Create a slip (production plan per shift) | Yes | Yes | No |
+| Change the plan and planned qty (Qty required recalculates) | Yes | Until the slip is Completed | No |
+| Enter qty issued, returned, waste and the production report | Yes | No | Yes |
+| Cancel a slip (reason required) | Any time | Only before material is issued | No |
+| Restore a cancelled slip | Yes | No | No |
+| Delete a slip | Yes | No | No |
+| See and print slips, Consumption tab | Yes | Yes | Yes |
+| BOM-vs-actual reconciliation | Yes | No | No |
 
-The BOM is checked on the server, so a staff login can't open it even by typing the address.
+Permissions are checked on the server, so nobody can get around them from the browser.
+
+Slip status: **Planned** → **Issued** (store has entered issued qty) → **Completed** (production report entered), or **Cancelled**.
+
+Safeguards:
+- Every change to a slip, BOM, material, user or setting is recorded (who, when, old → new). Each slip has a History panel; Admin sees everything under **Activity**, including deleted slips.
+- Slip numbers come from a counter and are never reused, even after a delete.
+- If two people edit the same slip, the second save is stopped with "Reload" so nobody overwrites another person's work.
+- Numbers are checked: no negatives, returned can't exceed issued, waste can't exceed net consumed, the production report needs material issued first.
+- Cancelled slips can't be edited and are left out of the Consumption report.
+- There is always at least one active Admin.
+- Login: 10 wrong passwords for one username locks that username (from that place) for 15 minutes; others in the office can still log in.
+
+## Consumption and reconciliation
+
+The **Consumption** tab totals, for any date range, product, shift or machine: qty required, issued, returned,
+waste and net consumed per material, plus slip-wise figures. Download as CSV (opens in Excel) or print.
+
+Admins also see the **reconciliation** for Completed slips:
+
+```
+Standard  = good pcs × BOM per pc
+Allowed   = standard × (1 + BOM wastage %)
+Variance  = actual net consumed (issued − returned) − standard
+```
+
+Red = used more than allowed, amber = above standard but within wastage, green = at or below standard.
+Each slip keeps the BOM rate it was made with, so changing a BOM later doesn't change old reconciliations.
 
 ## How the calculation works
 

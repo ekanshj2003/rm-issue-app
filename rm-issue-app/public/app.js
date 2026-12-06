@@ -17,6 +17,8 @@ function h(tag, attrs, ...kids) {
   return el;
 }
 const $app = document.getElementById('app');
+// Put a screen on the page; blank (null/false) parts are skipped.
+const render = (...k) => $app.replaceChildren(...k.flat().filter(x => x !== null && x !== undefined && x !== false));
 const fmt = (n, d = 2) => (n === null || n === undefined || n === '' ? '' :
   Number(n).toLocaleString('en-IN', { minimumFractionDigits: d, maximumFractionDigits: d }));
 const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
@@ -42,6 +44,7 @@ async function api(method, url, body) {
 
 const state = { me: null, settings: {} };
 const isAdmin = () => state.me && state.me.role === 'admin';
+const canDo = (p) => !!(state.me && (state.me.perms || []).includes(p));
 
 // ---------- layout ----------
 function renderNav() {
@@ -49,13 +52,14 @@ function renderNav() {
   bar.hidden = !state.me;
   if (!state.me) return;
   document.getElementById('brandName').textContent = state.settings.company_name || 'MUMUKSH IMPEX LLP';
-  document.getElementById('whoName').textContent = state.me.name || state.me.username;
+  document.getElementById('whoName').textContent = `${state.me.name || state.me.username} · ${state.me.role_label || ''}`;
   const cur = location.hash.split('/')[1] || 'slips';
   const link = (key, label) => h('a', { href: '#/' + key, class: cur === key ? 'active' : '' }, label);
   const nav = document.getElementById('nav');
-  const items = [link('new', '+ New slip'), link('slips', 'Slips'), link('password', 'My password')];
-  if (isAdmin()) items.push(h('span', { class: 'sep' }), h('span', { class: 'admin-tag' }, 'Admin'),
-    link('bom', 'BOM master'), link('materials', 'Materials'), link('users', 'Users'), link('settings', 'Settings'));
+  const items = [canDo('plan') ? link('new', '+ New slip') : null, link('slips', 'Slips'), link('consumption', 'Consumption')].filter(Boolean);
+  if (isAdmin()) items.push(h('span', { class: 'sep' }),
+    link('bom', 'BOM master'), link('materials', 'Materials'), link('users', 'Users'), link('activity', 'Activity'), link('settings', 'Settings'));
+  document.getElementById('pwLink').hidden = !isAdmin();
   nav.replaceChildren(...items);
   document.getElementById('dlBtn').hidden = isInstalled();
 }
@@ -67,10 +71,10 @@ document.getElementById('logoutBtn').addEventListener('click', async () => {
 
 // ---------- router ----------
 const routes = {
-  slips: viewSlips, new: viewNew, slip: viewSlip, password: viewPassword, install: viewInstall,
+  slips: viewSlips, new: viewNew, slip: viewSlip, password: viewPassword, install: viewInstall, consumption: viewConsumption, activity: viewActivity,
   bom: viewBom, materials: viewMaterials, users: viewUsers, settings: viewSettings,
 };
-const adminRoutes = new Set(['bom', 'materials', 'users', 'settings']);
+const adminRoutes = new Set(['bom', 'materials', 'users', 'settings', 'activity', 'password']);
 
 async function route() {
   if (!state.me) {
@@ -82,10 +86,10 @@ async function route() {
   const k0 = location.hash.split('/')[1];
   if (!state.me) return k0 === 'install' ? viewInstall() : viewLogin();
   const [, key = 'slips', arg] = location.hash.split('/');
-  if (adminRoutes.has(key) && !isAdmin()) { location.hash = '#/slips'; return; }
-  $app.replaceChildren(h('p', { class: 'muted' }, 'Loading…'));
+  if ((adminRoutes.has(key) && !isAdmin()) || (key === 'new' && !canDo('plan'))) { location.hash = '#/slips'; return; }
+  render(h('p', { class: 'muted' }, 'Loading…'));
   try { await (routes[key] || viewSlips)(arg); }
-  catch (e) { $app.replaceChildren(h('div', { class: 'card err' }, e.message)); }
+  catch (e) { render(h('div', { class: 'card err' }, e.message)); }
 }
 window.addEventListener('hashchange', route);
 
@@ -98,7 +102,8 @@ function viewLogin() {
     onsubmit: async (e) => {
       e.preventDefault(); err.textContent = '';
       try {
-        state.me = await api('POST', '/api/login', { username: u.value, password: p.value });
+        await api('POST', '/api/login', { username: u.value, password: p.value });
+        state.me = await api('GET', '/api/me');
         state.settings = await api('GET', '/api/settings');
         if (!location.hash || location.hash === '#/') location.hash = '#/slips';
         route();
@@ -108,7 +113,7 @@ function viewLogin() {
     h('label', { class: 'f' }, 'Username', u), h('br'),
     h('label', { class: 'f' }, 'Password', p), h('br'),
     err, h('button', { class: 'btn', type: 'submit', style: 'width:100%;justify-content:center' }, 'Log in'));
-  $app.replaceChildren(h('div', { class: 'login' },
+  render(h('div', { class: 'login' },
     h('img', { src: '/logo.png', alt: 'Mumuksh Impex LLP' }), h('h1', {}, 'RM Issue Slips'), h('div', { class: 'card' }, form),
     isInstalled() ? null : h('div', { class: 'dlcard' },
       h('div', {}, h('b', {}, 'Get the app'), h('div', { class: 'muted' }, 'Phone, Windows PC or Mac')),
@@ -117,35 +122,41 @@ function viewLogin() {
 }
 
 // ---------- slips list ----------
+const statusPill = (st) => h('span', { class: 'pill st-' + String(st || '').toLowerCase() }, st || '');
+
 async function viewSlips() {
   const q = h('input', { placeholder: 'Search slip no., product, machine, batch…', style: 'max-width:340px' });
+  const stSel = h('select', { style: 'max-width:180px' }, ['', 'Planned', 'Issued', 'Completed', 'Cancelled'].map(x => h('option', { value: x }, x || 'All statuses')));
+  stSel.addEventListener('change', () => load());
   const body = h('tbody');
   const load = async () => {
-    const rows = await api('GET', '/api/slips?q=' + encodeURIComponent(q.value));
+    const rows = await api('GET', '/api/slips?q=' + encodeURIComponent(q.value) + '&status=' + encodeURIComponent(stSel.value));
     body.replaceChildren(...(rows.length ? rows.map(r => h('tr', {},
       h('td', {}, h('a', { href: '#/slip/' + r.id }, r.slip_no)),
       h('td', {}, dmy(r.slip_date)), h('td', {}, r.shift),
-      h('td', {}, `${r.product_name}${r.size ? ' · ' + r.size : ''}`), h('td', { class: 'muted' }, r.category),
+      h('td', {}, `${r.product_name}${r.size ? ' · ' + r.size : ''}`),
       h('td', { class: 'num' }, Number(r.planned_qty).toLocaleString('en-IN')),
-      h('td', {}, r.machine), h('td', { class: 'muted' }, r.created_by_name || r.created_by_user || ''),
+      h('td', { class: 'num' }, r.good_pcs === null || r.good_pcs === undefined ? '' : Number(r.good_pcs).toLocaleString('en-IN')),
+      h('td', {}, r.machine), h('td', {}, statusPill(r.status)),
       h('td', { class: 'num' },
         h('a', { class: 'btn small ghost', href: '#/slip/' + r.id }, 'Open'), ' ',
         h('a', { class: 'btn small', href: '/print.html?id=' + r.id, target: '_blank' }, 'Print')),
-    )) : [h('tr', {}, h('td', { colspan: 9, class: 'empty' }, 'No slips yet. Click “+ New slip” to make one.'))]));
+    )) : [h('tr', {}, h('td', { colspan: 9, class: 'empty' }, canDo('plan') ? 'No slips yet. Click “+ New slip” to plan production.' : 'No slips yet. The Plant Manager creates them.'))]));
   };
   let t; q.addEventListener('input', () => { clearTimeout(t); t = setTimeout(load, 250); });
-  $app.replaceChildren(
-    h('div', { class: 'row' }, h('div', {}, h('h1', {}, 'RM Issue Slips'), h('p', { class: 'sub' }, 'All slips, newest first.')),
-      h('span', { class: 'spacer' }), h('a', { class: 'btn', href: '#/new' }, '+ New slip')),
-    h('div', { class: 'card' }, h('div', { class: 'row', style: 'margin-bottom:12px' }, q),
+  render(
+    h('div', { class: 'row' }, h('div', {}, h('h1', {}, 'RM Issue Slips'),
+      h('p', { class: 'sub' }, 'Planned → Issued (store has issued material) → Completed (production report entered). Cancelled slips stay listed.')),
+      h('span', { class: 'spacer' }), canDo('plan') ? h('a', { class: 'btn', href: '#/new' }, '+ New slip') : null),
+    h('div', { class: 'card' }, h('div', { class: 'row', style: 'margin-bottom:12px' }, q, stSel),
       h('div', { class: 'tablewrap' }, h('table', { class: 't' },
-        h('thead', {}, h('tr', {}, ['Slip No.', 'Date', 'Shift', 'Product', 'Category', 'Planned pcs', 'Machine', 'Made by', '']
-          .map((x, i) => h('th', { class: i === 5 ? 'num' : '' }, x)))), body))));
+        h('thead', {}, h('tr', {}, ['Slip No.', 'Date', 'Shift', 'Product', 'Planned pcs', 'Good pcs', 'Machine', 'Status', '']
+          .map((x, i) => h('th', { class: i === 4 || i === 5 ? 'num' : '' }, x)))), body))));
   await load();
 }
 
-// ---------- shared: issue details fields ----------
-function detailFields(s) {
+// ---------- shared: plan fields ----------
+function detailFields(s, editable = true) {
   const f = {
     slip_date: h('input', { type: 'date', value: s.slip_date || today() }),
     shift: h('select', {}, ['', 'Day', 'Night'].map(x => h('option', { value: x }, x || '—'))),
@@ -157,6 +168,7 @@ function detailFields(s) {
     operator: h('input', { value: s.operator || '', placeholder: 'Operator / Supervisor' }),
   };
   f.shift.value = s.shift || '';
+  if (!editable) Object.values(f).forEach(el => { el.disabled = true; });
   const labels = { slip_date: 'Date', shift: 'Shift', time_of_issue: 'Time of issue', machine: 'Machine No. / Name',
     issued_from: 'Issued from', brand_sku: 'Brand / SKU', batch_no: 'Prod. Order / Batch No.', operator: 'Operator / Supervisor' };
   const grid = h('div', { class: 'grid' }, Object.entries(f).map(([k, el]) => h('label', { class: 'f' }, labels[k], el)));
@@ -212,70 +224,283 @@ async function viewNew() {
     } catch (e) { err.textContent = e.message; saveBtn.disabled = false; }
   });
 
-  $app.replaceChildren(
+  render(
     h('h1', {}, 'New RM Issue Slip'),
     h('p', { class: 'sub' }, 'Choose the product and planned quantity. Raw material required is calculated from the BOM.'),
     h('div', { class: 'card' }, h('h2', {}, 'Product'),
       h('div', { class: 'grid' }, h('label', { class: 'f' }, 'Product / size', sel), h('label', { class: 'f' }, 'Planned qty (pcs)', qty))),
-    h('div', { class: 'card' }, h('h2', {}, 'Issue details'), det.grid),
+    h('div', { class: 'card' }, h('h2', {}, 'Production plan details'), det.grid),
     previewCard, err, h('div', { class: 'row' }, saveBtn, h('a', { class: 'btn ghost', href: '#/slips' }, 'Cancel')));
 }
 
 // ---------- open / fill a slip ----------
+// Plan (Admin, Plant Manager) · Issue, return & production report (Admin, Store Manager)
 async function viewSlip(id) {
   const s = await api('GET', '/api/slips/' + id);
-  const det = detailFields(s);
-  const n = (v) => h('input', { type: 'number', step: 'any', min: 0, value: v ?? '', style: 'width:90px' });
+  const cancelled = s.status === 'Cancelled';
+  const P = canDo('plan') && !cancelled && (isAdmin() || s.status !== 'Completed');
+  const I = canDo('issue') && !cancelled;
+  const det = detailFields(s, P);
+  const planned = h('input', { type: 'number', min: 1, step: 1, value: s.planned_qty, disabled: !P });
+  const plannedNote = h('div', { class: 'check warn', hidden: true }, 'Qty required for every material will be recalculated from the BOM when you save. Quantities the store already entered are kept.');
+  planned.addEventListener('input', () => { plannedNote.hidden = Number(planned.value) === Number(s.planned_qty); });
+
+  const n = (v) => h('input', { type: 'number', step: 'any', min: 0, value: v ?? '', style: 'width:90px', disabled: !I });
   const rows = s.lines.map(l => {
-    const r = { id: l.id, roll_lot: h('input', { value: l.roll_lot, style: 'width:110px' }), qty_issued: n(l.qty_issued),
-      qty_returned: n(l.qty_returned), qty_waste: n(l.qty_waste), remarks: h('input', { value: l.remarks, style: 'min-width:120px' }) };
+    const r = { id: l.id, roll_lot: h('input', { value: l.roll_lot, style: 'width:110px', disabled: !I }), qty_issued: n(l.qty_issued),
+      qty_returned: n(l.qty_returned), qty_waste: n(l.qty_waste), remarks: h('input', { value: l.remarks, style: 'min-width:120px', disabled: !I }) };
+    const d = l.unit === 'kg' ? 2 : 0;
     r.net = h('td', { class: 'calc' });
-    r.upd = () => { r.net.textContent = r.qty_issued.value === '' ? '' : fmt(Number(r.qty_issued.value) - Number(r.qty_returned.value || 0)); };
+    r.upd = () => {
+      const iss = r.qty_issued.value, ret = Number(r.qty_returned.value || 0);
+      r.net.textContent = iss === '' ? '' : fmt(Number(iss) - ret, d);
+      r.net.style.color = iss !== '' && ret > Number(iss) ? 'var(--danger)' : '';
+    };
     r.qty_issued.addEventListener('input', r.upd); r.qty_returned.addEventListener('input', r.upd); r.upd();
     r.tr = h('tr', {}, h('td', { class: 'muted' }, l.sr), h('td', {}, l.material_name), h('td', {}, l.gsm), h('td', {}, l.width_mm),
-      h('td', {}, l.unit), h('td', {}, r.roll_lot), h('td', { class: 'num' }, fmt(l.qty_required, l.unit === 'kg' ? 2 : 0)),
+      h('td', {}, l.unit), h('td', {}, r.roll_lot), h('td', { class: 'num' }, fmt(l.qty_required, d)),
       h('td', {}, r.qty_issued), h('td', {}, r.qty_returned), h('td', {}, r.qty_waste), r.net, h('td', {}, r.remarks));
     return r;
   });
-  const good = h('input', { type: 'number', min: 0, value: s.good_pcs ?? '' });
-  const rej = h('input', { type: 'number', min: 0, value: s.rejected_pcs ?? '' });
-  const remarks = h('textarea', {}, s.remarks || '');
+  const good = h('input', { type: 'number', min: 0, step: 1, value: s.good_pcs ?? '', disabled: !I });
+  const rej = h('input', { type: 'number', min: 0, step: 1, value: s.rejected_pcs ?? '', disabled: !I });
+  const remarks = h('textarea', { disabled: !I }, s.remarks || '');
   const err = h('div', { class: 'err' });
+  let busy = false;
   const save = async (thenPrint) => {
+    if (busy) return; busy = true;
     err.textContent = '';
+    const body = { updated_at: s.updated_at };
+    if (P) Object.assign(body, det.values(), { planned_qty: planned.value });
+    if (I) Object.assign(body, { good_pcs: good.value, rejected_pcs: rej.value, remarks: remarks.value,
+      lines: rows.map(r => ({ id: r.id, roll_lot: r.roll_lot.value, qty_issued: r.qty_issued.value,
+        qty_returned: r.qty_returned.value, qty_waste: r.qty_waste.value, remarks: r.remarks.value })) });
     try {
-      await api('PUT', '/api/slips/' + s.id, {
-        ...det.values(), good_pcs: good.value, rejected_pcs: rej.value, remarks: remarks.value,
-        lines: rows.map(r => ({ id: r.id, roll_lot: r.roll_lot.value, qty_issued: r.qty_issued.value,
-          qty_returned: r.qty_returned.value, qty_waste: r.qty_waste.value, remarks: r.remarks.value })),
-      });
-      toast('Saved');
+      const r = await api('PUT', '/api/slips/' + s.id, body);
+      toast(r.unchanged ? 'Nothing changed' : 'Saved');
       if (thenPrint) window.open('/print.html?id=' + s.id + '&auto=1', '_blank');
-    } catch (e) { err.textContent = e.message; }
+      route();
+    } catch (e) {
+      err.replaceChildren(e.message, /Reload/.test(e.message) ? h('button', { class: 'btn small ghost', style: 'margin-left:10px', onclick: route }, 'Reload') : '');
+    } finally { busy = false; }
   };
-  const del = isAdmin() ? h('button', { class: 'btn danger', onclick: async () => {
-    if (!confirm(`Delete slip ${s.slip_no}? This cannot be undone.`)) return;
-    await api('DELETE', '/api/admin/slips/' + s.id); toast('Slip deleted'); location.hash = '#/slips';
-  } }, 'Delete slip') : null;
 
-  $app.replaceChildren(
+  const cancelBtn = canDo('cancel') && !cancelled && (isAdmin() || s.status === 'Planned')
+    ? h('button', { class: 'btn danger', onclick: async () => {
+      const reason = prompt(`Cancel slip ${s.slip_no}? Write the reason:`);
+      if (reason === null) return;
+      try { await api('POST', `/api/slips/${s.id}/cancel`, { reason }); toast('Slip cancelled'); route(); } catch (e) { toast(e.message, true); }
+    } }, 'Cancel slip') : null;
+  const cancelHint = canDo('cancel') && !isAdmin() && !cancelled && s.status !== 'Planned'
+    ? h('span', { class: 'muted', style: 'font-size:12px' }, 'Material is already issued, so only Admin can cancel this slip.') : null;
+  const restoreBtn = isAdmin() && cancelled ? h('button', { class: 'btn ghost', onclick: async () => {
+    try { await api('POST', `/api/slips/${s.id}/restore`, {}); toast('Slip restored'); route(); } catch (e) { toast(e.message, true); }
+  } }, 'Restore slip') : null;
+  const del = canDo('delete') ? h('button', { class: 'btn danger', onclick: async () => {
+    if (!confirm(`Delete slip ${s.slip_no} for good? This cannot be undone. (Cancelling keeps a record — use that unless the slip was made by mistake.)`)) return;
+    try { await api('DELETE', '/api/admin/slips/' + s.id); toast('Slip deleted'); location.hash = '#/slips'; } catch (e) { toast(e.message, true); }
+  } }, 'Delete slip') : null;
+  const who = (txt, mine) => h('span', { class: 'pill' + (mine ? '' : ' off'), style: 'margin-left:8px;text-transform:none;letter-spacing:0' }, mine ? 'You can edit' : txt);
+
+  // History (who changed what)
+  const hist = h('div', { class: 'muted' }, 'Loading…');
+  const histCard = h('details', { class: 'card' }, h('summary', { style: 'cursor:pointer;font-weight:700;color:var(--navy)' }, 'History — who changed what'), hist);
+  histCard.addEventListener('toggle', async () => {
+    if (!histCard.open || hist.dataset.done) return;
+    const rows = await api('GET', `/api/slips/${s.id}/history`); hist.dataset.done = '1';
+    hist.replaceChildren(rows.length ? h('div', { class: 'tablewrap' }, h('table', { class: 't' },
+      h('thead', {}, h('tr', {}, ['When', 'Who', 'What', 'Details'].map(x => h('th', {}, x)))),
+      h('tbody', {}, rows.map(r => h('tr', {}, h('td', { style: 'white-space:nowrap' }, when(r.at)), h('td', {}, r.username),
+        h('td', {}, ACTIONS[r.action] || r.action), h('td', { style: 'font-size:12px' }, r.details)))))) : 'No history yet.');
+  });
+
+  const ok = P || I;
+  render(
     h('div', { class: 'row' },
-      h('div', {}, h('h1', {}, `Slip ${s.slip_no}`),
-        h('p', { class: 'sub' }, `${s.product_name}${s.size ? ' · ' + s.size : ''} · ${s.category} · Planned ${Number(s.planned_qty).toLocaleString('en-IN')} pcs`)),
+      h('div', {}, h('h1', {}, `Slip ${s.slip_no} `, statusPill(s.status)),
+        h('p', { class: 'sub' }, `${s.product_name}${s.size ? ' · ' + s.size : ''} · ${s.category}`)),
       h('span', { class: 'spacer' }), h('a', { class: 'btn ghost', href: '/print.html?id=' + s.id, target: '_blank' }, 'Print')),
-    h('div', { class: 'card' }, h('h2', {}, 'Issue details'), det.grid),
-    h('div', { class: 'card' }, h('h2', {}, 'Raw material issued'),
-      h('p', { class: 'muted', style: 'margin-top:-6px' }, 'Qty required comes from the BOM and cannot be changed here. Fill issued / returned / waste after the shift, or leave blank and write on the printout.'),
+    cancelled ? h('div', { class: 'check warn', style: 'margin-bottom:16px' },
+      h('b', {}, 'Cancelled'), ` on ${when(s.cancelled_at)} by ${s.cancelled_by_name || '—'}: ${s.cancel_reason || ''}. `,
+      'It is left out of the Consumption report and cannot be edited.') : null,
+    !cancelled && canDo('plan') && !isAdmin() && s.status === 'Completed'
+      ? h('div', { class: 'check', style: 'margin-bottom:16px' }, 'This slip is completed, so the plan is locked. Ask Admin if it needs a change.') : null,
+    h('div', { class: 'card' }, h('h2', {}, 'Production plan', who('Plant Manager fills this', P)),
+      h('div', { class: 'grid', style: 'margin-bottom:12px' }, h('label', { class: 'f' }, 'Planned qty (pcs)', planned)),
+      plannedNote, h('div', { style: 'height:10px' }), det.grid),
+    h('div', { class: 'card' }, h('h2', {}, 'Raw material issued & returned', who('Store Manager fills this', I)),
+      h('p', { class: 'muted', style: 'margin-top:-6px' }, 'Qty required comes from the BOM. Net consumed = issued − returned. Returned can’t be more than issued; waste can’t be more than net consumed.'),
       h('div', { class: 'tablewrap' }, h('table', { class: 't' },
         h('thead', {}, h('tr', {}, ['Sr', 'Material', 'GSM', 'Width', 'Unit', 'Roll / Lot No.', 'Qty required', 'Qty issued', 'Qty returned', 'Rejection / waste', 'Net consumed', 'Remarks']
           .map((x, i) => h('th', { class: i >= 6 && i <= 10 ? 'num' : '' }, x)))),
         h('tbody', {}, rows.map(r => r.tr))))),
-    h('div', { class: 'card' }, h('h2', {}, 'Production'),
+    h('div', { class: 'card' }, h('h2', {}, 'Production report', who('Store Manager fills this', I)),
       h('div', { class: 'grid' }, h('label', { class: 'f' }, 'Good pcs produced', good), h('label', { class: 'f' }, 'Rejected pcs', rej)),
       h('br'), h('label', { class: 'f' }, 'Remarks', remarks)),
+    histCard,
     err,
-    h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => save(false) }, 'Save'),
-      h('button', { class: 'btn ghost', onclick: () => save(true) }, 'Save & print'), h('span', { class: 'spacer' }), del));
+    h('div', { class: 'row' },
+      ok ? h('button', { class: 'btn', onclick: () => save(false) }, 'Save') : null,
+      ok ? h('button', { class: 'btn ghost', onclick: () => save(true) }, 'Save & print') : null,
+      h('span', { class: 'spacer' }), cancelHint, cancelBtn, restoreBtn, del));
+}
+
+const ACTIONS = { slip_created: 'Created', slip_changed: 'Changed', slip_cancelled: 'Cancelled', slip_restored: 'Restored',
+  slip_deleted: 'Deleted slip', bom_saved: 'BOM saved', product_deleted: 'Product deleted', user_added: 'User added',
+  user_changed: 'User changed', password_changed: 'Password changed', material_added: 'Material added',
+  material_changed: 'Material changed', settings_changed: 'Settings changed', backup_downloaded: 'Backup downloaded' };
+// Server times are UTC; show them in the viewer's local time.
+const when = (t) => { if (!t) return ''; const d = new Date(t.replace(' ', 'T') + 'Z');
+  return Number.isNaN(d.getTime()) ? t : d.toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }); };
+
+// ---------- activity log (admin) ----------
+async function viewActivity() {
+  const q = h('input', { placeholder: 'Search user, slip no., action…', style: 'max-width:340px' });
+  const body = h('tbody');
+  const load = async () => {
+    const rows = await api('GET', '/api/admin/activity?q=' + encodeURIComponent(q.value));
+    body.replaceChildren(...(rows.length ? rows.map(r => h('tr', {}, h('td', { style: 'white-space:nowrap' }, when(r.at)), h('td', {}, r.username),
+      h('td', {}, ACTIONS[r.action] || r.action),
+      h('td', {}, r.slip_id && r.action !== 'slip_deleted' ? h('a', { href: '#/slip/' + r.slip_id }, r.slip_no) : r.slip_no),
+      h('td', { style: 'font-size:12px' }, r.details))) : [h('tr', {}, h('td', { colspan: 5, class: 'empty' }, 'Nothing yet.'))]));
+  };
+  let t; q.addEventListener('input', () => { clearTimeout(t); t = setTimeout(load, 250); });
+  render(h('h1', {}, 'Activity log'),
+    h('p', { class: 'sub' }, 'Every change to slips, BOMs, materials, users and settings — newest first. Deleted slips stay listed here.'),
+    lockNote(),
+    h('div', { class: 'card' }, h('div', { class: 'row', style: 'margin-bottom:12px' }, q),
+      h('div', { class: 'tablewrap' }, h('table', { class: 't' },
+        h('thead', {}, h('tr', {}, ['When', 'Who', 'What', 'Slip', 'Details'].map(x => h('th', {}, x)))), body))));
+  await load();
+}
+
+// ---------- consumption & reconciliation ----------
+async function viewConsumption() {
+  const filters = await api('GET', '/api/reports/filters');
+  const t = today();
+  const from = h('input', { type: 'date', value: t.slice(0, 8) + '01' });
+  const to = h('input', { type: 'date', value: t });
+  const prod = h('select', {}, h('option', { value: '' }, 'All products'),
+    filters.products.map(p => h('option', { value: JSON.stringify([p.name, p.size]) }, `${p.name}${p.size ? ' · ' + p.size : ''}`)));
+  const shift = h('select', {}, ['', 'Day', 'Night'].map(x => h('option', { value: x }, x || 'All shifts')));
+  const mach = h('select', {}, h('option', { value: '' }, 'All machines'), filters.machines.map(m => h('option', { value: m }, m)));
+  const out = h('div');
+  let last = null;
+
+  const quick = (label, f) => h('button', { class: 'btn small ghost', onclick: () => { f(); load(); } }, label);
+  const setRange = (a, b) => { from.value = a; to.value = b; };
+  const monthStart = (d) => d.slice(0, 8) + '01';
+  const lastMonth = () => { const d = new Date(t + 'T00:00:00'); d.setDate(0); const e = d.toISOString().slice(0, 10); return [monthStart(e), e]; };
+
+  async function load() {
+    const q = new URLSearchParams({ from: from.value, to: to.value, shift: shift.value, machine: mach.value });
+    if (prod.value) { const [nm, sz] = JSON.parse(prod.value); q.set('product', nm); q.set('size', sz); }
+    out.replaceChildren(h('p', { class: 'muted' }, 'Loading…'));
+    const r = last = await api('GET', '/api/reports/consumption?' + q);
+    drawReport(r);
+  }
+
+  const vClass = (pct, over) => (pct === null || pct === undefined ? '' : over ? 'var-bad' : pct > 0 ? 'var-warn' : 'var-ok');
+  const sign = (v, d = 2) => (v === null || v === undefined ? '' : (v > 0 ? '+' : '') + fmt(v, d));
+
+  function drawReport(r) {
+    const R = r.reconcile;
+    const kg = r.materials.filter(m => m.unit === 'kg');
+    const tot = (f) => kg.reduce((a, m) => a + (m[f] || 0), 0);
+    const tile = (label, val, sub) => h('div', { class: 'tile' }, h('div', { class: 'tl' }, label), h('div', { class: 'tv' }, val), sub ? h('div', { class: 'ts' }, sub) : null);
+    const pcs = (v) => Number(v || 0).toLocaleString('en-IN');
+
+    const head = ['Material', 'Unit', 'Required (plan)', 'Issued', 'Returned', 'Waste', 'Net consumed']
+      .concat(R ? ['Standard for good pcs', 'Allowed (+ wastage)', 'Actual (completed slips)', 'Variance', 'Variance %'] : []);
+    const matRows = r.materials.map(m => {
+      const d = m.unit === 'kg' ? 2 : 0;
+      const over = R && m.reconciled && m.actual > m.allowed + 1e-9;
+      const cells = [h('td', {}, m.material), h('td', { class: 'muted' }, m.unit), h('td', { class: 'num' }, fmt(m.required, d)),
+        h('td', { class: 'num' }, fmt(m.issued, d)), h('td', { class: 'num' }, fmt(m.returned, d)), h('td', { class: 'num' }, fmt(m.waste, d)),
+        h('td', { class: 'calc' }, fmt(m.net, d))];
+      if (R) cells.push(...(m.reconciled ? [h('td', { class: 'num' }, fmt(m.std, d)), h('td', { class: 'num' }, fmt(m.allowed, d)),
+        h('td', { class: 'num' }, fmt(m.actual, d)), h('td', { class: 'num ' + vClass(m.variance_pct, over) }, sign(m.variance, d)),
+        h('td', { class: 'num ' + vClass(m.variance_pct, over) }, m.variance_pct === null ? '' : sign(m.variance_pct, 1) + '%')]
+        : [h('td', { colspan: 5, class: 'muted', style: 'font-size:12px' }, 'No completed slips yet')]));
+      return h('tr', {}, cells);
+    });
+    const totPct = R && tot('std') ? (tot('actual') - tot('std')) / tot('std') * 100 : null;
+    const foot = [h('td', { colspan: 2 }, 'Total (kg items)'), h('td', { class: 'num' }, fmt(tot('required'))), h('td', { class: 'num' }, fmt(tot('issued'))),
+      h('td', { class: 'num' }, fmt(tot('returned'))), h('td', { class: 'num' }, fmt(tot('waste'))), h('td', { class: 'num' }, fmt(tot('net')))];
+    if (R) foot.push(h('td', { class: 'num' }, fmt(tot('std'))), h('td', { class: 'num' }, fmt(tot('allowed'))), h('td', { class: 'num' }, fmt(tot('actual'))),
+      h('td', { class: 'num ' + vClass(totPct, tot('actual') > tot('allowed')) }, sign(tot('actual') - tot('std'))),
+      h('td', { class: 'num ' + vClass(totPct, tot('actual') > tot('allowed')) }, totPct === null ? '' : sign(totPct, 1) + '%'));
+
+    const sHead = ['Slip', 'Date', 'Shift', 'Product', 'Machine', 'Planned', 'Good', 'Rejected', 'Status', 'RM consumed (kg)']
+      .concat(R ? ['Standard (kg)', 'Variance (kg)', 'Variance %'] : []);
+    const sRows = r.slips.map(x => {
+      const over = x.allowed_kg !== undefined && x.net_kg > x.allowed_kg + 1e-9;
+      const c = [h('td', {}, h('a', { href: '#/slip/' + x.id }, x.slip_no)), h('td', {}, dmy(x.slip_date)), h('td', {}, x.shift),
+        h('td', {}, `${x.product}${x.size ? ' · ' + x.size : ''}`), h('td', {}, x.machine), h('td', { class: 'num' }, pcs(x.planned)),
+        h('td', { class: 'num' }, x.good === null ? '' : pcs(x.good)), h('td', { class: 'num' }, x.rejected === null ? '' : pcs(x.rejected)),
+        h('td', {}, statusPill(x.status)), h('td', { class: 'num' }, x.net_kg === null ? '' : fmt(x.net_kg))];
+      if (R) c.push(h('td', { class: 'num' }, x.std_kg === undefined ? '' : fmt(x.std_kg)),
+        h('td', { class: 'num ' + vClass(x.variance_pct, over) }, x.variance_kg === undefined ? '' : sign(x.variance_kg)),
+        h('td', { class: 'num ' + vClass(x.variance_pct, over) }, x.variance_pct === undefined || x.variance_pct === null ? '' : sign(x.variance_pct, 1) + '%'));
+      return h('tr', {}, c);
+    });
+
+    const T = r.totals;
+    out.replaceChildren(...[
+      h('div', { class: 'tiles' },
+        tile('Slips', pcs(T.slips), `${T.completed} completed${T.cancelled ? ` · ${T.cancelled} cancelled (left out)` : ''}`), tile('Planned pcs', pcs(T.planned)), tile('Good pcs', pcs(T.good)),
+        tile('Rejected pcs', pcs(T.rejected), T.good + T.rejected ? fmt(T.rejected / (T.good + T.rejected) * 100, 1) + '% of output' : null),
+        tile('RM consumed', fmt(T.net_kg) + ' kg', 'issued − returned'),
+        R && tot('std') ? tile('BOM variance', sign(totPct, 1) + '%', `${sign(tot('actual') - tot('std'))} kg vs standard`) : null),
+      R ? h('div', { class: 'check', style: 'margin-bottom:14px;font-size:13px' },
+        h('b', {}, 'How reconciliation works: '),
+        'only Completed slips (production report entered) are reconciled. Standard = good pcs × BOM per pc. Allowed = standard + BOM wastage %. ',
+        'Variance = actual net consumed − standard. ', h('span', { class: 'var-bad' }, 'Red'), ' = more than allowed, ',
+        h('span', { class: 'var-warn' }, 'amber'), ' = above standard but within wastage, ', h('span', { class: 'var-ok' }, 'green'), ' = at or below standard.') : null,
+      h('div', { class: 'card' }, h('h2', {}, R ? 'Material consumption & BOM reconciliation' : 'Material consumption'),
+        r.materials.length ? h('div', { class: 'tablewrap' }, h('table', { class: 't' },
+          h('thead', {}, h('tr', {}, head.map((x, i) => h('th', { class: i >= 2 ? 'num' : '' }, x)))),
+          h('tbody', {}, matRows), h('tfoot', {}, h('tr', {}, foot)))) : h('p', { class: 'empty' }, 'No slips in this period.')),
+      r.slips.length ? h('div', { class: 'card' }, h('h2', {}, 'Slip-wise'),
+        h('div', { class: 'tablewrap' }, h('table', { class: 't' },
+          h('thead', {}, h('tr', {}, sHead.map((x, i) => h('th', { class: i >= 5 && i !== 8 ? 'num' : '' }, x)))), h('tbody', {}, sRows)))) : null].filter(Boolean));
+  }
+
+  function csv() {
+    if (!last) return;
+    const R = last.reconcile;
+    // Text starting with = + - @ would run as a formula in Excel: prefix it with ' (numbers are left alone).
+    const q = (v) => { let s = v === null || v === undefined ? '' : String(v);
+      if (typeof v === 'string' && /^[=+\-@\t\r]/.test(s)) s = "'" + s;
+      return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+    const lines = [[`Consumption ${last.from} to ${last.to}`]];
+    lines.push([], ['Material', 'Unit', 'Required', 'Issued', 'Returned', 'Waste', 'Net consumed'].concat(R ? ['Standard', 'Allowed', 'Actual', 'Variance', 'Variance %'] : []));
+    for (const m of last.materials) lines.push([m.material, m.unit, m.required, m.issued, m.returned, m.waste, m.net]
+      .concat(R ? [m.std, m.allowed, m.actual, m.variance, m.variance_pct] : []));
+    lines.push([], ['Slip', 'Date', 'Shift', 'Product', 'Size', 'Machine', 'Planned', 'Good', 'Rejected', 'Status', 'RM consumed kg']
+      .concat(R ? ['Standard kg', 'Variance kg', 'Variance %'] : []));
+    for (const x of last.slips) lines.push([x.slip_no, x.slip_date, x.shift, x.product, x.size, x.machine, x.planned, x.good, x.rejected, x.status, x.net_kg]
+      .concat(R ? [x.std_kg, x.variance_kg, x.variance_pct] : []));
+    const blob = new Blob(['﻿' + lines.map(r => r.map(q).join(',')).join('\r\n')], { type: 'text/csv' });
+    const a = h('a', { href: URL.createObjectURL(blob), download: `consumption-${last.from}-to-${last.to}.csv` });
+    document.body.append(a); a.click(); a.remove();
+  }
+
+  [from, to, prod, shift, mach].forEach(el => el.addEventListener('change', load));
+  render(
+    h('div', { class: 'row' }, h('div', {}, h('h1', {}, 'Consumption'),
+      h('p', { class: 'sub' }, isAdmin() ? 'Raw material used, and how it compares with the BOM.' : 'Raw material planned, issued, returned and consumed.')),
+      h('span', { class: 'spacer' }),
+      h('button', { class: 'btn ghost noprint', onclick: csv }, '⬇ Excel (CSV)'), h('button', { class: 'btn ghost noprint', onclick: () => window.print() }, 'Print')),
+    h('div', { class: 'card noprint' },
+      h('div', { class: 'grid' }, h('label', { class: 'f' }, 'From', from), h('label', { class: 'f' }, 'To', to),
+        h('label', { class: 'f' }, 'Product', prod), h('label', { class: 'f' }, 'Shift', shift), h('label', { class: 'f' }, 'Machine', mach)),
+      h('div', { class: 'row', style: 'margin-top:12px' },
+        quick('Today', () => setRange(t, t)), quick('This month', () => setRange(monthStart(t), t)),
+        quick('Last month', () => setRange(...lastMonth())))),
+    h('p', { class: 'printonly' }, `${state.settings.company_name || ''} · Consumption ${dmy(from.value)} to ${dmy(to.value)}`),
+    out);
+  await load();
 }
 
 // ---------- my password ----------
@@ -284,7 +509,7 @@ function viewPassword() {
   const nw = h('input', { type: 'password', autocomplete: 'new-password' });
   const nw2 = h('input', { type: 'password', autocomplete: 'new-password' });
   const err = h('div', { class: 'err' });
-  $app.replaceChildren(h('h1', {}, 'My password'), h('p', { class: 'sub' }, 'Change the password you log in with.'),
+  render(h('h1', {}, 'My password'), h('p', { class: 'sub' }, 'Change your own admin password. Other users’ passwords are set under Users → Edit.'),
     h('div', { class: 'card', style: 'max-width:420px' },
       h('label', { class: 'f' }, 'Current password', cur), h('br'),
       h('label', { class: 'f' }, 'New password (6+ characters)', nw), h('br'),
@@ -298,7 +523,7 @@ function viewPassword() {
 }
 
 // ================= ADMIN =================
-const lockNote = () => h('div', { class: 'lock' }, '🔒', h('span', {}, 'Admin only. Staff never see these figures — they only see the calculated quantities on each slip.'));
+const lockNote = () => h('div', { class: 'lock' }, '🔒', h('span', {}, 'Admin only. Plant and Store Managers never see these figures — they only see the calculated quantities on each slip.'));
 
 // ---------- BOM helpers: paste from Excel ----------
 const ALIASES = [[/\bcons\b\.?/g, 'construction'], [/\bglue\b/g, 'hot melt'], [/\bpulp\b/g, 'fluff pulp'],
@@ -377,7 +602,7 @@ async function viewBom(arg) {
   const size = h('input', { value: p.size, placeholder: 'e.g. M' });
   const formatNo = h('input', { value: p.format_no, placeholder: 'RM/F-02' });
   const std = h('input', { type: 'number', step: 'any', min: 0, value: p.std_weight_g ?? '' });
-  const active = h('select', {}, h('option', { value: '1' }, 'Active'), h('option', { value: '0' }, 'Inactive (hidden from staff)'));
+  const active = h('select', {}, h('option', { value: '1' }, 'Active'), h('option', { value: '0' }, 'Inactive (hidden from slips)'));
   active.value = p.active ? '1' : '0';
 
   // BOM lines, kept per piece: grams for kg items, pieces for pcs items
@@ -525,7 +750,7 @@ async function viewBom(arg) {
     await api('DELETE', '/api/admin/products/' + selId); toast('Product deleted'); location.hash = '#/bom';
   } }, 'Delete product');
 
-  $app.replaceChildren(
+  render(
     h('h1', {}, 'BOM master'), h('p', { class: 'sub' }, 'Material needed per piece for each product and size.'),
     lockNote(),
     h('div', { class: 'split' }, list,
@@ -566,7 +791,7 @@ async function viewMaterials() {
         h('button', { class: 'btn small ghost', onclick: async () => { try { await api('PUT', '/api/admin/materials/' + m.id, { name: n.value, unit: u.value }); toast('Saved'); } catch (e) { toast(e.message, true); } } }, 'Save'), ' ',
         h('button', { class: 'btn small ghost', onclick: async () => { await api('PUT', '/api/admin/materials/' + m.id, { active: !m.active }); route(); } }, m.active ? 'Hide' : 'Show')));
   });
-  $app.replaceChildren(h('h1', {}, 'Materials'), h('p', { class: 'sub' }, 'The list of raw materials you can use in a BOM. Renaming here updates every BOM; old slips keep the name they were printed with.'),
+  render(h('h1', {}, 'Materials'), h('p', { class: 'sub' }, 'The list of raw materials you can use in a BOM. Renaming here updates every BOM; old slips keep the name they were printed with.'),
     lockNote(),
     h('div', { class: 'card' }, h('h2', {}, 'Add material'),
       h('div', { class: 'row' }, h('div', { style: 'flex:1;min-width:220px' }, nm), h('div', { style: 'width:100px' }, un),
@@ -575,27 +800,62 @@ async function viewMaterials() {
       h('thead', {}, h('tr', {}, ['Material', 'Unit', 'Used in', 'Status', ''].map(x => h('th', {}, x)))), h('tbody', {}, rows)))));
 }
 
-async function viewUsers() {
+const ROLE_INFO = [
+  ['admin', 'Admin', 'Everything: BOM master, users and passwords, settings, plan, issue, cancel any slip, delete slips, full reconciliation, activity log'],
+  ['plant_manager', 'Plant Manager', 'Creates the production plan per shift, edits plan and planned qty, cancels slips before material is issued, prints slips'],
+  ['store_manager', 'Store Manager', 'Enters qty issued, returned, waste and the production report, prints slips'],
+];
+const roleLabel = (k) => (ROLE_INFO.find(r => r[0] === k) || [k, k])[1];
+async function viewUsers(arg) {
   const users = await api('GET', '/api/admin/users');
+  const roleSel = (cur) => { const s = h('select', {}, ROLE_INFO.map(([k, l]) => h('option', { value: k }, l))); s.value = cur; return s; };
+  const err = h('div', { class: 'err' });
+
+  // Edit one user
+  const editing = arg ? users.find(u => u.id === Number(arg)) : null;
+  let editCard = null;
+  if (editing) {
+    const self = editing.id === state.me.id;
+    const nm = h('input', { value: editing.name });
+    const rs = roleSel(editing.role); rs.disabled = self;
+    const st = h('select', { disabled: self }, h('option', { value: '1' }, 'Active'), h('option', { value: '0' }, 'Disabled (cannot log in)'));
+    st.value = editing.active ? '1' : '0';
+    const pw = h('input', { type: 'password', placeholder: 'Leave blank to keep the current password', autocomplete: 'new-password' });
+    const eerr = h('div', { class: 'err' });
+    editCard = h('div', { class: 'card', style: 'border:2px solid var(--navy)' }, h('h2', {}, `Edit user: ${editing.username}`),
+      h('div', { class: 'grid' }, h('label', { class: 'f' }, 'Name', nm), h('label', { class: 'f' }, 'Role', rs),
+        h('label', { class: 'f' }, 'Status', st), h('label', { class: 'f' }, 'New password (6+)', pw)),
+      self ? h('p', { class: 'muted', style: 'font-size:12px' }, 'You can’t change your own role or disable yourself. To change your own password use “Password” at the top right.') : null,
+      eerr,
+      h('div', { class: 'row', style: 'margin-top:10px' },
+        h('button', { class: 'btn', onclick: async () => {
+          eerr.textContent = '';
+          const body = { name: nm.value };
+          if (!self) Object.assign(body, { role: rs.value, active: st.value === '1' });
+          if (pw.value) { if (self) { eerr.textContent = 'Use “Password” at the top right for your own password.'; return; } body.password = pw.value; }
+          try { await api('PUT', '/api/admin/users/' + editing.id, body); toast('User saved'); location.hash = '#/users'; }
+          catch (e) { eerr.textContent = e.message; }
+        } }, 'Save user'),
+        h('a', { class: 'btn ghost', href: '#/users' }, 'Close')));
+  }
+
   const un = h('input', { placeholder: 'username', autocomplete: 'off' });
   const nm = h('input', { placeholder: 'Full name' });
   const pw = h('input', { type: 'password', placeholder: 'Password (6+)', autocomplete: 'new-password' });
-  const role = h('select', {}, h('option', { value: 'staff' }, 'Staff — make & print slips'), h('option', { value: 'admin' }, 'Admin — also BOM master'));
-  const err = h('div', { class: 'err' });
+  const role = roleSel('plant_manager');
   const rows = users.map(u => h('tr', {},
-    h('td', {}, h('b', {}, u.username)), h('td', {}, u.name),
-    h('td', {}, h('span', { class: 'pill' + (u.role === 'admin' ? ' admin' : '') }, u.role)),
+    h('td', {}, h('b', {}, u.username), u.id === state.me.id ? h('span', { class: 'muted' }, ' (you)') : null), h('td', {}, u.name),
+    h('td', {}, h('span', { class: 'pill' + (u.role === 'admin' ? ' admin' : '') }, roleLabel(u.role))),
     h('td', {}, u.active ? h('span', { class: 'pill' }, 'Active') : h('span', { class: 'pill off' }, 'Disabled')),
-    h('td', { class: 'num', style: 'white-space:nowrap' },
-      h('button', { class: 'btn small ghost', onclick: async () => {
-        const p = prompt(`New password for ${u.username} (6+ characters):`); if (!p) return;
-        try { await api('PUT', '/api/admin/users/' + u.id, { password: p }); toast('Password reset'); } catch (e) { toast(e.message, true); }
-      } }, 'Reset password'), ' ',
-      u.id === state.me.id ? null : h('button', { class: 'btn small ghost', onclick: async () => {
-        try { await api('PUT', '/api/admin/users/' + u.id, { active: !u.active }); route(); } catch (e) { toast(e.message, true); }
-      } }, u.active ? 'Disable' : 'Enable'))));
-  $app.replaceChildren(h('h1', {}, 'Users'), h('p', { class: 'sub' }, 'Staff can make, fill and print slips. Only admins can open the BOM master.'),
+    h('td', { class: 'num' }, h('a', { class: 'btn small ghost', href: '#/users/' + u.id }, 'Edit'))));
+  render(h('h1', {}, 'Users'), h('p', { class: 'sub' }, 'Give each person the role that matches their job. Only Admin can set or reset passwords.'),
     lockNote(),
+    editCard,
+    h('div', { class: 'card' }, h('h2', {}, 'Who can do what'),
+      h('div', { class: 'tablewrap' }, h('table', { class: 't' },
+        h('thead', {}, h('tr', {}, ['Role', 'Can do'].map(x => h('th', {}, x)))),
+        h('tbody', {}, ROLE_INFO.map(([, l, d]) => h('tr', {}, h('td', {}, h('b', {}, l)), h('td', {}, d)))))),
+      h('p', { class: 'muted', style: 'font-size:12px;margin:10px 0 0' }, 'Everyone can see and print slips and open the Consumption tab. Only Admin sees the BOM and the BOM-vs-actual reconciliation.')),
     h('div', { class: 'card' }, h('h2', {}, 'Add user'),
       h('div', { class: 'grid' }, h('label', { class: 'f' }, 'Username', un), h('label', { class: 'f' }, 'Name', nm),
         h('label', { class: 'f' }, 'Password', pw), h('label', { class: 'f' }, 'Role', role)),
@@ -606,12 +866,13 @@ async function viewUsers() {
       } }, 'Add user')),
     h('div', { class: 'card' }, h('div', { class: 'tablewrap' }, h('table', { class: 't' },
       h('thead', {}, h('tr', {}, ['Username', 'Name', 'Role', 'Status', ''].map(x => h('th', {}, x)))), h('tbody', {}, rows)))));
+  if (editCard) editCard.scrollIntoView({ block: 'start' });
 }
 
 async function viewSettings() {
   const s = await api('GET', '/api/settings');
   const cn = h('input', { value: s.company_name }); const cl = h('input', { value: s.company_line }); const pf = h('input', { value: s.slip_prefix });
-  $app.replaceChildren(h('h1', {}, 'Settings'), h('p', { class: 'sub' }, 'What prints at the top of every slip.'),
+  render(h('h1', {}, 'Settings'), h('p', { class: 'sub' }, 'What prints at the top of every slip.'),
     lockNote(),
     h('div', { class: 'card' }, h('h2', {}, 'Slip header'),
       h('div', { class: 'grid', style: 'grid-template-columns:1fr' },
@@ -656,7 +917,7 @@ function viewInstall() {
   const one = deferredPrompt ? h('div', { class: 'card' }, h('h2', {}, 'One-click download'),
     h('p', { class: 'muted' }, 'This browser can install the app directly.'),
     h('button', { class: 'btn', onclick: async () => { deferredPrompt.prompt(); await deferredPrompt.userChoice; deferredPrompt = null; route(); } }, '⬇ Download RM Issue app')) : null;
-  $app.replaceChildren(...[
+  render(...[
     state.me ? null : h('p', {}, h('a', { href: '#/' }, '← Back to log in')),
     h('h1', {}, 'Download the app'),
     h('p', { class: 'sub' }, isInstalled() ? 'You are already using the installed app.' :

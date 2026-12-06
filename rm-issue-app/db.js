@@ -13,7 +13,7 @@ const SCHEMA = (pg) => {
   return [
     `CREATE TABLE IF NOT EXISTS users (
       id ${id}, username TEXT NOT NULL UNIQUE, name TEXT NOT NULL DEFAULT '', password_hash TEXT NOT NULL,
-      role TEXT NOT NULL CHECK (role IN ('admin','staff')), active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL)`,
+      role TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL)`,
     `CREATE TABLE IF NOT EXISTS sessions (
       token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires_at ${big} NOT NULL)`,
     `CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
@@ -39,7 +39,11 @@ const SCHEMA = (pg) => {
       id ${id}, slip_id INTEGER NOT NULL REFERENCES slips(id) ON DELETE CASCADE, sr INTEGER NOT NULL,
       material_name TEXT NOT NULL, unit TEXT NOT NULL, gsm TEXT NOT NULL DEFAULT '', width_mm TEXT NOT NULL DEFAULT '',
       roll_lot TEXT NOT NULL DEFAULT '', qty_required ${real}, qty_issued ${real}, qty_returned ${real}, qty_waste ${real},
-      remarks TEXT NOT NULL DEFAULT '')`,
+      remarks TEXT NOT NULL DEFAULT '', std_per_pc ${real}, wastage_pct ${real})`,
+    `CREATE TABLE IF NOT EXISTS audit_log (
+      id ${id}, at TEXT NOT NULL, user_id INTEGER, username TEXT NOT NULL DEFAULT '', slip_id INTEGER, slip_no TEXT NOT NULL DEFAULT '',
+      action TEXT NOT NULL, details TEXT NOT NULL DEFAULT '')`,
+    `CREATE INDEX IF NOT EXISTS audit_slip ON audit_log(slip_id)`,
     `CREATE INDEX IF NOT EXISTS bom_product ON bom_lines(product_id)`,
     `CREATE INDEX IF NOT EXISTS lines_slip ON slip_lines(slip_id)`,
   ];
@@ -49,9 +53,19 @@ const SCHEMA = (pg) => {
 const MIGRATIONS = (pg) => [
   `ALTER TABLE bom_lines ADD COLUMN ${pg ? 'IF NOT EXISTS ' : ''}width_m ${pg ? 'DOUBLE PRECISION' : 'REAL'}`,
   `ALTER TABLE bom_lines ADD COLUMN ${pg ? 'IF NOT EXISTS ' : ''}length_m ${pg ? 'DOUBLE PRECISION' : 'REAL'}`,
+  // Per-piece BOM rate copied onto each slip line, so reconciliation stays right after the BOM changes.
+  `ALTER TABLE slip_lines ADD COLUMN ${pg ? 'IF NOT EXISTS ' : ''}std_per_pc ${pg ? 'DOUBLE PRECISION' : 'REAL'}`,
+  `ALTER TABLE slip_lines ADD COLUMN ${pg ? 'IF NOT EXISTS ' : ''}wastage_pct ${pg ? 'DOUBLE PRECISION' : 'REAL'}`,
+  `ALTER TABLE slip_lines ADD COLUMN ${pg ? 'IF NOT EXISTS ' : ''}material_id INTEGER`,
+  `ALTER TABLE slips ADD COLUMN ${pg ? 'IF NOT EXISTS ' : ''}updated_at TEXT`,
+  `ALTER TABLE slips ADD COLUMN ${pg ? 'IF NOT EXISTS ' : ''}cancelled_at TEXT`,
+  `ALTER TABLE slips ADD COLUMN ${pg ? 'IF NOT EXISTS ' : ''}cancelled_by INTEGER`,
+  `ALTER TABLE slips ADD COLUMN ${pg ? 'IF NOT EXISTS ' : ''}cancel_reason TEXT`,
 ];
+// Roles: the first version had admin/staff only.
+const ROLE_FIXES = [`UPDATE users SET role = 'plant_manager' WHERE role = 'staff'`];
 
-const TABLES = ['settings', 'users', 'materials', 'products', 'bom_lines', 'slips', 'slip_lines'];
+const TABLES = ['settings', 'users', 'materials', 'products', 'bom_lines', 'slips', 'slip_lines', 'audit_log'];
 
 // Postgres returns COUNT/BIGINT as strings — turn numeric-looking id/count fields into numbers.
 const NUMERIC_KEYS = new Set(['n', 'm', 'used', 'bom_count', 'expires_at', 'id']);
@@ -69,6 +83,8 @@ async function open() {
       ssl: /localhost|127\.0\.0\.1/.test(process.env.DATABASE_URL) ? false : { rejectUnauthorized: false },
       max: 5,
     });
+    // Neon closes idle connections; without this an idle-connection error would stop the app.
+    pool.on('error', (e) => console.error('Database connection dropped (will reconnect):', e.message));
     const conv = (sql) => { let i = 0; return sql.replace(/\?/g, () => '$' + (++i)); };
     const make = (runner) => ({
       all: async (sql, p = []) => (await runner.query(conv(sql), p)).rows.map(fixRow),
@@ -94,6 +110,8 @@ async function open() {
     };
     for (const s of SCHEMA(true)) await pool.query(s);
     for (const s of MIGRATIONS(true)) await pool.query(s);
+    await pool.query('ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check');
+    for (const s of ROLE_FIXES) await pool.query(s);
     return api;
   }
 
@@ -109,6 +127,20 @@ async function open() {
   db.pragma('foreign_keys = ON');
   for (const s of SCHEMA(false)) db.exec(s);
   for (const s of MIGRATIONS(false)) { try { db.exec(s); } catch (e) { /* column already there */ } }
+  // SQLite can't drop a CHECK rule, so rebuild the users table once if it still limits roles to admin/staff.
+  const usersSql = (db.prepare("SELECT sql FROM sqlite_master WHERE name = 'users'").get() || {}).sql || '';
+  if (/CHECK\s*\(\s*role/i.test(usersSql)) {
+    db.pragma('foreign_keys = OFF');
+    db.exec(`BEGIN;
+      CREATE TABLE users_new (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE, name TEXT NOT NULL DEFAULT '',
+        password_hash TEXT NOT NULL, role TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL);
+      INSERT INTO users_new SELECT id, username, name, password_hash, role, active, created_at FROM users;
+      DROP TABLE users;
+      ALTER TABLE users_new RENAME TO users;
+      COMMIT;`);
+    db.pragma('foreign_keys = ON');
+  }
+  for (const s of ROLE_FIXES) db.exec(s);
   const api = {
     kind: 'sqlite',
     all: async (sql, p = []) => db.prepare(sql).all(...p),

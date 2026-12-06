@@ -13,12 +13,13 @@ button, input, select, textarea { font: inherit; }
 .brand { display: flex; align-items: center; gap: 10px; text-decoration: none; color: var(--navy); font-weight: 700; font-size: 16px; }
 .brand img { height: 36px; }
 nav { display: flex; gap: 4px; flex: 1; flex-wrap: wrap; }
-nav a { padding: 7px 12px; border-radius: 6px; text-decoration: none; color: var(--muted); font-weight: 600; }
+nav a { padding: 7px 10px; border-radius: 6px; text-decoration: none; color: var(--muted); font-weight: 600; }
 nav a:hover { background: var(--tint); color: var(--navy); }
 nav a.active { background: var(--navy); color: #fff; }
 nav .sep { width: 1px; background: var(--line); margin: 4px 8px; }
 nav .admin-tag { font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: var(--accent); align-self: center; margin-right: 2px; }
-.who { color: var(--muted); font-size: 13px; }
+.who { color: var(--muted); font-size: 12px; text-align: right; line-height: 1.5; }
+.who a, .who button.link { font-size: 12px; color: var(--navy); }
 #dlBtn[hidden], .topbar[hidden] { display: none; }
 .dlcard { display: flex; align-items: center; justify-content: space-between; gap: 12px; text-align: left; background: var(--card); border: 1px dashed #9db3d9; border-radius: 10px; padding: 14px 16px; }
 .dlcard .muted { font-size: 12px; }
@@ -99,3 +100,33 @@ table.t tfoot td { font-weight: 700; background: var(--tint); border-top: 2px so
   table.t td, table.t th { white-space: nowrap; padding: 6px 8px; font-size: 13px; }
 }
 @media (display-mode: standalone) { .topbar { padding-top: max(10px, env(safe-area-inset-top)); } }
+
+/* status pills */
+.pill.st-planned { background: #EEF1F6; color: #5f6b7a; }
+.pill.st-issued { background: #FFF4E5; color: #8a4b00; }
+.pill.st-completed { background: #E6F4EC; color: #1E7B45; }
+/* consumption */
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.tile { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+.tile .tl { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); font-weight: 700; }
+.tile .tv { font-size: 22px; font-weight: 700; color: var(--navy); margin-top: 2px; }
+.tile .ts { font-size: 12px; color: var(--muted); }
+.var-bad { color: var(--danger); font-weight: 700; }
+.var-warn { color: #a15c00; font-weight: 700; }
+.var-ok { color: var(--ok); font-weight: 700; }
+.printonly { display: none; }
+@media print {
+  .topbar, .noprint, #toast { display: none !important; }
+  .printonly { display: block; font-weight: 700; color: var(--navy); }
+  body { background: #fff; } main { margin: 0; padding: 0; max-width: none; }
+  .card { border: 0; padding: 0; margin-bottom: 12px; } table.t { font-size: 10px; }
+  table.t th { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}
+
+input:disabled, select:disabled, textarea:disabled { background: #F1F3F7; color: #3d4652; border-color: #E4E8EF; opacity: 1; -webkit-text-fill-color: #3d4652; }
+
+.pill.st-cancelled { background: #FBE9E7; color: var(--danger); text-decoration: line-through; }
+#pwLink[hidden] { display: none; }
+details.card > summary { list-style: revert; }
+
+.card { scroll-margin-top: 90px; }

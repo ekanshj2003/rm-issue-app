@@ -61,6 +61,7 @@
   table.s .sig { height: 15mm; }
   table.s .nm { text-align: left; color: var(--grey); font-size: 8.5px; padding: 0 7px; height: 17px; }
   .foot { font-size: 8px; color: var(--grey); font-style: italic; margin-top: 4mm; }
+  .cx { border: 2px solid #B42318; color: #B42318; font-weight: 700; text-align: center; padding: 4px; margin-top: 3mm; font-size: 12px; }
   .err { text-align: center; padding: 60px; color: #B42318; }
 </style>
 </head>
@@ -123,6 +124,7 @@ const hint = (v, t) => (v ? v : h('span', { class: 'hint' }, t || ''));
           h('tr', {}, h('td', {}, 'Revision'), h('td', {}, '00')),
           h('tr', {}, h('td', {}, 'Page'), h('td', {}, '1 of 1'))))),
       h('div', { class: 'title' }, h('div', { class: 'a' }, 'RAW MATERIAL ISSUE SLIP'), h('div', { class: 'b' }, `${s.category} Machine`)),
+      s.status === 'Cancelled' ? h('div', { class: 'cx' }, `CANCELLED — ${s.cancel_reason || ''}`) : null,
 
       h('div', { class: 'sec' }, 'ISSUE DETAILS'),
       h('table', { class: 'd' }, h('tbody', {},
