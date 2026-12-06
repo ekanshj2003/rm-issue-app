@@ -33,6 +33,19 @@ Safeguards:
 - There is always at least one active Admin.
 - Login: 10 wrong passwords for one username locks that username (from that place) for 15 minutes; others in the office can still log in.
 
+## Qty required and Qty to issue
+
+```
+Qty required = Planned pcs ÷ 1,000 × Qty per 1,000 pcs × (1 + BOM wastage %)
+Qty to issue = Qty required × (1 + Extra to issue %)      (Settings, default 10 %)
+```
+
+- **Store Manager** sees only *Qty to issue* — on the slip, the printed slip and the Consumption tab — and never the extra %.
+- **Admin and Plant Manager** see both *Qty required (BOM)* and *Qty to issue*.
+- Each slip keeps the extra % in force when it was made; changing the setting affects new slips only.
+- Pieces (poly bags, cartons) are rounded up to whole numbers.
+- The printed slip shows only *Qty to issue*, because it goes to the store.
+
 ## Consumption and reconciliation
 
 The **Consumption** tab totals, for any date range, product, shift or machine: qty required, issued, returned,

@@ -189,11 +189,13 @@ async function viewNew() {
   const det = detailFields({});
   const err = h('div', { class: 'err' });
   const previewBody = h('tbody');
+  const previewHead = h('tr');
+  const previewNote = h('p', { class: 'muted', style: 'margin-top:-6px;font-size:13px' });
   const previewCard = h('div', { class: 'card', hidden: true },
     h('h2', {}, 'Raw material required'),
+    previewNote,
     h('div', { class: 'tablewrap' }, h('table', { class: 't' },
-      h('thead', {}, h('tr', {}, ['Sr', 'Material', 'GSM', 'Width (mm)', 'Unit', 'Qty required'].map((x, i) => h('th', { class: i === 5 ? 'num' : '' }, x)))),
-      previewBody)));
+      h('thead', {}, previewHead), previewBody)));
   const saveBtn = h('button', { class: 'btn', disabled: true }, 'Save & print slip');
 
   let t;
@@ -201,13 +203,17 @@ async function viewNew() {
     err.textContent = '';
     if (!sel.value || !(Number(qty.value) > 0)) { previewCard.hidden = true; saveBtn.disabled = true; return; }
     try {
-      const { lines } = await api('POST', '/api/slips/preview', { product_id: sel.value, planned_qty: qty.value });
-      const kg = lines.filter(l => l.unit === 'kg').reduce((a, l) => a + l.qty_required, 0);
+      const { lines, extra_pct } = await api('POST', '/api/slips/preview', { product_id: sel.value, planned_qty: qty.value });
+      const kgSum = (f) => lines.filter(l => l.unit === 'kg').reduce((a, l) => a + (l[f] || 0), 0);
+      previewHead.replaceChildren(...['Sr', 'Material', 'GSM', 'Width (mm)', 'Unit', 'Qty required (BOM)', `Qty to issue (+${extra_pct}%)`]
+        .map((x, i) => h('th', { class: i >= 5 ? 'num' : '' }, x)));
       previewBody.replaceChildren(...lines.map(l => h('tr', {},
         h('td', { class: 'muted' }, l.sr), h('td', {}, l.material_name), h('td', {}, l.gsm), h('td', {}, l.width_mm),
-        h('td', {}, l.unit), h('td', { class: 'calc' }, fmt(l.qty_required, l.unit === 'kg' ? 2 : 0)))),
+        h('td', {}, l.unit), h('td', { class: 'num' }, fmt(l.qty_required, l.unit === 'kg' ? 2 : 0)),
+        h('td', { class: 'calc' }, fmt(l.qty_to_issue, l.unit === 'kg' ? 2 : 0)))),
         h('tr', {}, h('td', { colspan: 5, style: 'text-align:right;font-weight:700;color:var(--navy)' }, 'Total (kg items)'),
-          h('td', { class: 'calc' }, fmt(kg))));
+          h('td', { class: 'num', style: 'font-weight:700' }, fmt(kgSum('qty_required'))), h('td', { class: 'calc' }, fmt(kgSum('qty_to_issue')))));
+      previewNote.textContent = `The Store Manager sees only “Qty to issue” (Qty required + ${extra_pct}%).`;
       previewCard.hidden = false; saveBtn.disabled = false;
     } catch (e) { err.textContent = e.message; previewCard.hidden = true; saveBtn.disabled = true; }
   };
@@ -239,6 +245,7 @@ async function viewSlip(id) {
   const s = await api('GET', '/api/slips/' + id);
   const cancelled = s.status === 'Cancelled';
   const P = canDo('plan') && !cancelled && (isAdmin() || s.status !== 'Completed');
+  const SR = canDo('see_required'); // Admin and Plant Manager see the original Qty required too
   const I = canDo('issue') && !cancelled;
   const det = detailFields(s, P);
   const planned = h('input', { type: 'number', min: 1, step: 1, value: s.planned_qty, disabled: !P });
@@ -258,7 +265,9 @@ async function viewSlip(id) {
     };
     r.qty_issued.addEventListener('input', r.upd); r.qty_returned.addEventListener('input', r.upd); r.upd();
     r.tr = h('tr', {}, h('td', { class: 'muted' }, l.sr), h('td', {}, l.material_name), h('td', {}, l.gsm), h('td', {}, l.width_mm),
-      h('td', {}, l.unit), h('td', {}, r.roll_lot), h('td', { class: 'num' }, fmt(l.qty_required, d)),
+      h('td', {}, l.unit), h('td', {}, r.roll_lot),
+      SR ? h('td', { class: 'num muted' }, fmt(l.qty_required, d)) : null,
+      h('td', { class: 'num', style: 'font-weight:700;color:var(--navy)' }, fmt(l.qty_to_issue, d)),
       h('td', {}, r.qty_issued), h('td', {}, r.qty_returned), h('td', {}, r.qty_waste), r.net, h('td', {}, r.remarks));
     return r;
   });
@@ -329,10 +338,14 @@ async function viewSlip(id) {
       h('div', { class: 'grid', style: 'margin-bottom:12px' }, h('label', { class: 'f' }, 'Planned qty (pcs)', planned)),
       plannedNote, h('div', { style: 'height:10px' }), det.grid),
     h('div', { class: 'card' }, h('h2', {}, 'Raw material issued & returned', who('Store Manager fills this', I)),
-      h('p', { class: 'muted', style: 'margin-top:-6px' }, 'Qty required comes from the BOM. Net consumed = issued − returned. Returned can’t be more than issued; waste can’t be more than net consumed.'),
+      h('p', { class: 'muted', style: 'margin-top:-6px' }, SR
+        ? `Qty required comes from the BOM; Qty to issue adds ${s.extra_pct ?? 0}% (the Store Manager sees only Qty to issue). Net consumed = issued − returned.`
+        : 'Issue the “Qty to issue” for each material. Net consumed = issued − returned. Returned can’t be more than issued; waste can’t be more than net consumed.'),
       h('div', { class: 'tablewrap' }, h('table', { class: 't' },
-        h('thead', {}, h('tr', {}, ['Sr', 'Material', 'GSM', 'Width', 'Unit', 'Roll / Lot No.', 'Qty required', 'Qty issued', 'Qty returned', 'Rejection / waste', 'Net consumed', 'Remarks']
-          .map((x, i) => h('th', { class: i >= 6 && i <= 10 ? 'num' : '' }, x)))),
+        h('thead', {}, h('tr', {}, ['Sr', 'Material', 'GSM', 'Width', 'Unit', 'Roll / Lot No.'].concat(
+          SR ? ['Qty required (BOM)', `Qty to issue (+${s.extra_pct ?? 0}%)`] : ['Qty to issue'],
+          ['Qty issued', 'Qty returned', 'Rejection / waste', 'Net consumed', 'Remarks'])
+          .map((x, i, arr) => h('th', { class: i >= 6 && i < arr.length - 1 ? 'num' : '' }, x)))),
         h('tbody', {}, rows.map(r => r.tr))))),
     h('div', { class: 'card' }, h('h2', {}, 'Production report', who('Store Manager fills this', I)),
       h('div', { class: 'grid' }, h('label', { class: 'f' }, 'Good pcs produced', good), h('label', { class: 'f' }, 'Rejected pcs', rej)),
@@ -410,22 +423,24 @@ async function viewConsumption() {
     const tile = (label, val, sub) => h('div', { class: 'tile' }, h('div', { class: 'tl' }, label), h('div', { class: 'tv' }, val), sub ? h('div', { class: 'ts' }, sub) : null);
     const pcs = (v) => Number(v || 0).toLocaleString('en-IN');
 
-    const head = ['Material', 'Unit', 'Required (plan)', 'Issued', 'Returned', 'Waste', 'Net consumed']
+    const SR = canDo('see_required');
+    const head = ['Material', 'Unit'].concat(SR ? ['Required (BOM)'] : [], ['To issue', 'Issued', 'Returned', 'Waste', 'Net consumed'])
       .concat(R ? ['Standard for good pcs', 'Allowed (+ wastage)', 'Actual (completed slips)', 'Variance', 'Variance %'] : []);
     const matRows = r.materials.map(m => {
       const d = m.unit === 'kg' ? 2 : 0;
       const over = R && m.reconciled && m.actual > m.allowed + 1e-9;
-      const cells = [h('td', {}, m.material), h('td', { class: 'muted' }, m.unit), h('td', { class: 'num' }, fmt(m.required, d)),
-        h('td', { class: 'num' }, fmt(m.issued, d)), h('td', { class: 'num' }, fmt(m.returned, d)), h('td', { class: 'num' }, fmt(m.waste, d)),
+      const cells = [h('td', {}, m.material), h('td', { class: 'muted' }, m.unit), SR ? h('td', { class: 'num' }, fmt(m.required, d)) : null,
+        h('td', { class: 'num' }, fmt(m.to_issue, d)), h('td', { class: 'num' }, fmt(m.issued, d)), h('td', { class: 'num' }, fmt(m.returned, d)), h('td', { class: 'num' }, fmt(m.waste, d)),
         h('td', { class: 'calc' }, fmt(m.net, d))];
       if (R) cells.push(...(m.reconciled ? [h('td', { class: 'num' }, fmt(m.std, d)), h('td', { class: 'num' }, fmt(m.allowed, d)),
         h('td', { class: 'num' }, fmt(m.actual, d)), h('td', { class: 'num ' + vClass(m.variance_pct, over) }, sign(m.variance, d)),
         h('td', { class: 'num ' + vClass(m.variance_pct, over) }, m.variance_pct === null ? '' : sign(m.variance_pct, 1) + '%')]
         : [h('td', { colspan: 5, class: 'muted', style: 'font-size:12px' }, 'No completed slips yet')]));
-      return h('tr', {}, cells);
+      return h('tr', {}, cells.filter(Boolean));
     });
     const totPct = R && tot('std') ? (tot('actual') - tot('std')) / tot('std') * 100 : null;
-    const foot = [h('td', { colspan: 2 }, 'Total (kg items)'), h('td', { class: 'num' }, fmt(tot('required'))), h('td', { class: 'num' }, fmt(tot('issued'))),
+    const foot = [h('td', { colspan: 2 }, 'Total (kg items)'), SR ? h('td', { class: 'num' }, fmt(tot('required'))) : null,
+      h('td', { class: 'num' }, fmt(tot('to_issue'))), h('td', { class: 'num' }, fmt(tot('issued'))),
       h('td', { class: 'num' }, fmt(tot('returned'))), h('td', { class: 'num' }, fmt(tot('waste'))), h('td', { class: 'num' }, fmt(tot('net')))];
     if (R) foot.push(h('td', { class: 'num' }, fmt(tot('std'))), h('td', { class: 'num' }, fmt(tot('allowed'))), h('td', { class: 'num' }, fmt(tot('actual'))),
       h('td', { class: 'num ' + vClass(totPct, tot('actual') > tot('allowed')) }, sign(tot('actual') - tot('std'))),
@@ -460,7 +475,7 @@ async function viewConsumption() {
       h('div', { class: 'card' }, h('h2', {}, R ? 'Material consumption & BOM reconciliation' : 'Material consumption'),
         r.materials.length ? h('div', { class: 'tablewrap' }, h('table', { class: 't' },
           h('thead', {}, h('tr', {}, head.map((x, i) => h('th', { class: i >= 2 ? 'num' : '' }, x)))),
-          h('tbody', {}, matRows), h('tfoot', {}, h('tr', {}, foot)))) : h('p', { class: 'empty' }, 'No slips in this period.')),
+          h('tbody', {}, matRows), h('tfoot', {}, h('tr', {}, foot.filter(Boolean))))) : h('p', { class: 'empty' }, 'No slips in this period.')),
       r.slips.length ? h('div', { class: 'card' }, h('h2', {}, 'Slip-wise'),
         h('div', { class: 'tablewrap' }, h('table', { class: 't' },
           h('thead', {}, h('tr', {}, sHead.map((x, i) => h('th', { class: i >= 5 && i !== 8 ? 'num' : '' }, x)))), h('tbody', {}, sRows)))) : null].filter(Boolean));
@@ -474,9 +489,11 @@ async function viewConsumption() {
       if (typeof v === 'string' && /^[=+\-@\t\r]/.test(s)) s = "'" + s;
       return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
     const lines = [[`Consumption ${last.from} to ${last.to}`]];
-    lines.push([], ['Material', 'Unit', 'Required', 'Issued', 'Returned', 'Waste', 'Net consumed'].concat(R ? ['Standard', 'Allowed', 'Actual', 'Variance', 'Variance %'] : []));
-    for (const m of last.materials) lines.push([m.material, m.unit, m.required, m.issued, m.returned, m.waste, m.net]
-      .concat(R ? [m.std, m.allowed, m.actual, m.variance, m.variance_pct] : []));
+    const SR = canDo('see_required');
+    lines.push([], ['Material', 'Unit'].concat(SR ? ['Required (BOM)'] : [], ['To issue', 'Issued', 'Returned', 'Waste', 'Net consumed'],
+      R ? ['Standard', 'Allowed', 'Actual', 'Variance', 'Variance %'] : []));
+    for (const m of last.materials) lines.push([m.material, m.unit].concat(SR ? [m.required] : [], [m.to_issue, m.issued, m.returned, m.waste, m.net],
+      R ? [m.std, m.allowed, m.actual, m.variance, m.variance_pct] : []));
     lines.push([], ['Slip', 'Date', 'Shift', 'Product', 'Size', 'Machine', 'Planned', 'Good', 'Rejected', 'Status', 'RM consumed kg']
       .concat(R ? ['Standard kg', 'Variance kg', 'Variance %'] : []));
     for (const x of last.slips) lines.push([x.slip_no, x.slip_date, x.shift, x.product, x.size, x.machine, x.planned, x.good, x.rejected, x.status, x.net_kg]
@@ -872,14 +889,17 @@ async function viewUsers(arg) {
 async function viewSettings() {
   const s = await api('GET', '/api/settings');
   const cn = h('input', { value: s.company_name }); const cl = h('input', { value: s.company_line }); const pf = h('input', { value: s.slip_prefix });
+  const ex = h('input', { type: 'number', min: 0, max: 100, step: 'any', value: s.extra_issue_pct ?? 10 });
   render(h('h1', {}, 'Settings'), h('p', { class: 'sub' }, 'What prints at the top of every slip.'),
     lockNote(),
     h('div', { class: 'card' }, h('h2', {}, 'Slip header'),
       h('div', { class: 'grid', style: 'grid-template-columns:1fr' },
         h('label', { class: 'f' }, 'Company name', cn), h('label', { class: 'f' }, 'Line under the name (address · GSTIN · phone)', cl),
-        h('label', { class: 'f', style: 'max-width:200px' }, 'Slip number prefix', pf)),
+        h('label', { class: 'f', style: 'max-width:200px' }, 'Slip number prefix', pf),
+        h('label', { class: 'f', style: 'max-width:260px' }, 'Extra to issue on top of Qty required (%)', ex),
+        h('p', { class: 'muted', style: 'font-size:12px;margin:0' }, 'New slips use this %. Existing slips keep the % they were made with. The Store Manager sees only the total to issue, never this %.')),
       h('br'), h('button', { class: 'btn', onclick: async () => {
-        state.settings = await api('PUT', '/api/admin/settings', { company_name: cn.value, company_line: cl.value, slip_prefix: pf.value });
+        state.settings = await api('PUT', '/api/admin/settings', { company_name: cn.value, company_line: cl.value, slip_prefix: pf.value, extra_issue_pct: ex.value });
         renderNav(); toast('Settings saved');
       } }, 'Save settings')),
     h('div', { class: 'card' }, h('h2', {}, 'Backup'),

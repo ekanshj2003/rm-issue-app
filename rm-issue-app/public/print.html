@@ -98,11 +98,11 @@ const hint = (v, t) => (v ? v : h('span', { class: 'hint' }, t || ''));
       const d = l.unit === 'kg' ? 2 : 0;
       const net = l.qty_issued === null ? '' : l.qty_issued - (l.qty_returned || 0);
       if (l.unit === 'kg') {
-        kg.req += l.qty_required || 0; kg.iss += l.qty_issued || 0; kg.ret += l.qty_returned || 0;
+        kg.req += l.qty_to_issue || 0; kg.iss += l.qty_issued || 0; kg.ret += l.qty_returned || 0;
         kg.waste += l.qty_waste || 0; if (net !== '') kg.net += net;
       }
       return h('tr', {}, h('td', { class: 'sr' }, l.sr), h('td', {}, l.material_name), h('td', { class: 'c' }, l.gsm), h('td', { class: 'c' }, l.width_mm),
-        h('td', { class: 'c' }, l.unit), h('td', {}, l.roll_lot), h('td', { class: 'req' }, fmt(l.qty_required, l.unit === 'kg' ? 2 : 0)),
+        h('td', { class: 'c' }, l.unit), h('td', {}, l.roll_lot), h('td', { class: 'req' }, fmt(l.qty_to_issue, l.unit === 'kg' ? 2 : 0)),
         h('td', { class: 'n' }, fmt(l.qty_issued, d)), h('td', { class: 'n' }, fmt(l.qty_returned, d)), h('td', { class: 'n' }, fmt(l.qty_waste, d)),
         h('td', { class: 'net' }, net === '' ? '' : fmt(net, d)), h('td', {}, l.remarks));
     });
@@ -139,7 +139,7 @@ const hint = (v, t) => (v ? v : h('span', { class: 'hint' }, t || ''));
       h('div', { class: 'sec' }, 'RAW MATERIAL ISSUED'),
       h('table', { class: 'm' },
         h('colgroup', {}, ['4%', '25%', '5%', '6%', '4.5%', '10%', '8%', '7.5%', '7.5%', '7.5%', '7.5%', '7.5%'].map(w => h('col', { style: 'width:' + w }))),
-        h('thead', {}, h('tr', {}, ['Sr', 'Material', 'GSM', 'Width (mm)', 'Unit', 'Roll / Lot No.', 'Qty required', 'Qty issued', 'Qty returned', 'Rejection / waste', 'Net consumed', 'Remarks'].map(x => h('th', {}, x)))),
+        h('thead', {}, h('tr', {}, ['Sr', 'Material', 'GSM', 'Width (mm)', 'Unit', 'Roll / Lot No.', 'Qty to issue', 'Qty issued', 'Qty returned', 'Rejection / waste', 'Net consumed', 'Remarks'].map(x => h('th', {}, x)))),
         h('tbody', {}, rows),
         h('tfoot', {}, h('tr', {}, h('td', { colspan: 6, style: 'text-align:right;padding-right:8px' }, 'TOTAL  (kg items)'),
           h('td', { class: 'n' }, fmt(kg.req)), h('td', { class: 'n' }, anyIssued ? fmt(kg.iss) : '–'), h('td', { class: 'n' }, anyIssued ? fmt(kg.ret) : '–'),
@@ -163,7 +163,7 @@ const hint = (v, t) => (v ? v : h('span', { class: 'hint' }, t || ''));
         h('tr', {}, ['Machine Operator', 'Store Keeper', 'Machine Operator', 'Production In-charge'].map(x => h('td', { class: 'st' }, x))),
         h('tr', {}, [1, 2, 3, 4].map(() => h('td', { class: 'sig' }))),
         h('tr', {}, [1, 2, 3, 4].map(() => h('td', { class: 'nm' }, 'Name & Time:'))))),
-      h('div', { class: 'foot' }, 'One slip per machine per shift.  Enter the roll / lot no. for every roll issued.  Return unused material on the same slip.  Qty required is calculated from the BOM.'),
+      h('div', { class: 'foot' }, 'One slip per machine per shift.  Enter the roll / lot no. for every roll issued.  Return unused material on the same slip.  Qty to issue is calculated from the BOM.'),
     );
     if (new URLSearchParams(location.search).get('auto') === '1') {
       const img = page.querySelector('img');

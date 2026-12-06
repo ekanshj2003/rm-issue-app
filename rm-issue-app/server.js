@@ -16,8 +16,8 @@ const TZ = 'Asia/Kolkata';
 
 // Who may do what.
 const ROLES = {
-  admin: { label: 'Admin', perms: ['bom', 'users', 'plan', 'issue', 'cancel', 'delete', 'reconcile', 'unlock'] },
-  plant_manager: { label: 'Plant Manager', perms: ['plan', 'cancel'] },
+  admin: { label: 'Admin', perms: ['bom', 'users', 'plan', 'issue', 'cancel', 'delete', 'reconcile', 'unlock', 'see_required'] },
+  plant_manager: { label: 'Plant Manager', perms: ['plan', 'cancel', 'see_required'] },
   store_manager: { label: 'Store Manager', perms: ['issue'] },
 };
 const can = (user, perm) => !!(ROLES[user.role] && ROLES[user.role].perms.includes(perm));
@@ -30,6 +30,7 @@ const DEFAULT_SETTINGS = {
   company_name: 'MUMUKSH IMPEX LLP',
   company_line: 'Address  ·  GSTIN  ·  Phone',
   slip_prefix: 'RMI-',
+  extra_issue_pct: '10',
 };
 const SEED_MATERIALS = [
   ['Fluff Pulp', 'kg'], ['SAP (Super Absorbent Polymer)', 'kg'], ['Top Sheet Nonwoven (Hydrophilic)', 'kg'],
@@ -51,8 +52,10 @@ const num = (v) => {
   return Number.isFinite(n) ? n : null;
 };
 const str = (v, max = 200) => (v === null || v === undefined ? '' : String(v)).trim().slice(0, max);
-const round2 = (n) => Math.round(n * 100) / 100;
-const round3 = (n) => Math.round(n * 1000) / 1000;
+// Round half up correctly even when the decimal is stored slightly low (81.305 → 81.31, not 81.30).
+const roundTo = (n, d) => { const f = 10 ** d; return Math.round((n + Math.sign(n) * 1e-9) * f) / f; };
+const round2 = (n) => roundTo(n, 2);
+const round3 = (n) => roundTo(n, 3);
 const isDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s + 'T00:00:00Z'));
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 const bad = (msg, status = 400) => Object.assign(new Error(msg), { status });
@@ -80,6 +83,7 @@ async function main() {
   const maxSlip = Number((await db.get('SELECT MAX(id) AS m FROM slips')).m) || 0;
   await db.run('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING', ['slip_seq', String(maxSlip)]);
   await db.run("UPDATE slips SET updated_at = created_at WHERE updated_at IS NULL");
+  await db.run('UPDATE slips SET extra_pct = 0 WHERE extra_pct IS NULL'); // slips made before the extra % existed
 
   if (Number((await db.get('SELECT COUNT(*) AS n FROM materials')).n) === 0) {
     for (const [n, u] of SEED_MATERIALS) await db.run('INSERT INTO materials (name, unit) VALUES (?, ?)', [n, u]);
@@ -102,6 +106,11 @@ async function main() {
   const getSettings = async () => {
     const all = Object.fromEntries((await db.all('SELECT key, value FROM settings')).map(r => [r.key, r.value]));
     delete all.slip_seq;
+    return all;
+  };
+  const publicSettings = async (user) => {
+    const all = await getSettings();
+    if (!can(user, 'see_required')) delete all.extra_issue_pct; // the store must not be able to work back to the original
     return all;
   };
 
@@ -227,7 +236,7 @@ async function main() {
     res.json({ ok: true });
   }));
 
-  app.get('/api/settings', auth, wrap(async (req, res) => res.json(await getSettings())));
+  app.get('/api/settings', auth, wrap(async (req, res) => res.json(await publicSettings(req.user))));
 
   // ================= ADMIN: settings, users, materials, BOM =================
   app.put('/api/admin/settings', auth, adminOnly, wrap(async (req, res) => {
@@ -236,6 +245,7 @@ async function main() {
       if (k in req.body) {
         const v = str(req.body[k], 300);
         if (k === 'slip_prefix' && !/^[A-Za-z0-9/_-]{0,12}$/.test(v)) throw bad('Slip prefix: up to 12 letters, numbers, - / _');
+        if (k === 'extra_issue_pct' && (v === '' || !(Number(v) >= 0 && Number(v) <= 100))) throw bad('Extra to issue must be between 0 and 100 %');
         await db.run('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value', [k, v]);
         changes.push(`${k}: ${v}`);
       }
@@ -414,7 +424,18 @@ async function main() {
     ELSE 'Planned' END`;
   const getSlip = (q, id) => q.get(`SELECT s.*, ${STATUS_SQL} AS status FROM slips s WHERE s.id = ?`, [id]);
   // BOM rates stay with the admin.
-  const hideBom = (user, lines) => (can(user, 'reconcile') ? lines : lines.map(({ std_per_pc, wastage_pct, ...rest }) => rest));
+  // Qty to issue = Qty required + the slip's extra % (countable items rounded up).
+  const toIssue = (l, extra) => (l.qty_required === null || l.qty_required === undefined ? null
+    : ['pcs', 'roll'].includes(l.unit) ? Math.ceil(l.qty_required * (1 + (extra || 0) / 100) - 1e-9)
+      : round2(l.qty_required * (1 + (extra || 0) / 100)));
+  // What each role may see on a slip line: BOM rates for the admin; the original Qty required for admin and plant manager.
+  const shapeLines = (user, lines, extra) => lines.map(l => {
+    const o = { ...l, qty_to_issue: toIssue(l, extra) };
+    if (!can(user, 'reconcile')) { delete o.std_per_pc; delete o.wastage_pct; }
+    if (!can(user, 'see_required')) delete o.qty_required;
+    return o;
+  });
+  const extraNow = async () => { const v = Number((await getSettings()).extra_issue_pct); return Number.isFinite(v) ? v : 10; };
   const insertLine = (t, slipId, l) => t.run(`INSERT INTO slip_lines (slip_id, sr, material_id, material_name, unit, gsm, width_mm,
       qty_required, std_per_pc, wastage_pct, roll_lot, qty_issued, qty_returned, qty_waste, remarks)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
@@ -438,7 +459,8 @@ async function main() {
   app.post('/api/slips/preview', auth, need('plan'), wrap(async (req, res) => {
     const p = await db.get('SELECT * FROM products WHERE id = ? AND active = 1', [Number(req.body.product_id)]);
     if (!p) throw bad('Choose a product');
-    res.json({ lines: hideBom(req.user, await calcLines(p.id, plannedQty(req.body.planned_qty))) });
+    const extra = await extraNow();
+    res.json({ extra_pct: extra, lines: shapeLines(req.user, await calcLines(p.id, plannedQty(req.body.planned_qty)), extra) });
   }));
 
   const planFields = (b, s = {}) => {
@@ -462,6 +484,7 @@ async function main() {
     const lines = await calcLines(p.id, planned);
     if (!lines.length) throw bad('This product has no BOM yet. Ask the admin to add it.');
     const prefix = (await getSettings()).slip_prefix ?? 'RMI-';
+    const extra = await extraNow(); // this slip keeps the extra % in force when it was made
     const id = await db.tx(async (t) => {
       // Slip number: the lowest number freed by a deleted slip is used again first, so the sequence has no gaps;
       // otherwise the next number. Touching the counter row first makes two slips at the same moment wait their turn.
@@ -475,10 +498,10 @@ async function main() {
       const slipNo = `${prefix}${String(next).padStart(4, '0')}`;
       const at = now();
       const sid = (await t.run(`INSERT INTO slips (slip_no, product_id, category, product_name, size, format_no, std_weight_g,
-          planned_qty, slip_date, shift, time_of_issue, machine, issued_from, brand_sku, batch_no, operator, created_by, created_at, updated_at)
-          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`, [
+          planned_qty, slip_date, shift, time_of_issue, machine, issued_from, brand_sku, batch_no, operator, created_by, created_at, updated_at, extra_pct)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`, [
         slipNo, p.id, p.category, p.name, p.size, p.format_no, p.std_weight_g, planned,
-        f.slip_date, f.shift, f.time_of_issue, f.machine, f.issued_from, f.brand_sku, f.batch_no, f.operator, req.user.id, at, at])).id;
+        f.slip_date, f.shift, f.time_of_issue, f.machine, f.issued_from, f.brand_sku, f.batch_no, f.operator, req.user.id, at, at, extra])).id;
       for (const l of lines) await insertLine(t, sid, l);
       await log(t, req.user, 'slip_created', `${p.name} ${p.size} · ${planned.toLocaleString('en-IN')} pcs · ${f.slip_date} ${f.shift}`,
         { id: sid, slip_no: slipNo });
@@ -501,7 +524,8 @@ async function main() {
   app.get('/api/slips/:id', auth, wrap(async (req, res) => {
     const s = await getSlip(db, Number(req.params.id));
     if (!s) return res.status(404).json({ error: 'Not found' });
-    s.lines = hideBom(req.user, await db.all('SELECT * FROM slip_lines WHERE slip_id = ? ORDER BY sr', [s.id]));
+    s.lines = shapeLines(req.user, await db.all('SELECT * FROM slip_lines WHERE slip_id = ? ORDER BY sr', [s.id]), s.extra_pct);
+    if (!can(req.user, 'see_required')) delete s.extra_pct;
     if (s.cancelled_by) {
       const u = await db.get('SELECT name, username FROM users WHERE id = ?', [s.cancelled_by]);
       s.cancelled_by_name = u ? (u.name || u.username) : '';
@@ -685,25 +709,27 @@ async function main() {
     if (req.query.shift) { where.push('s.shift = ?'); params.push(str(req.query.shift, 20)); }
     if (req.query.machine) { where.push('s.machine = ?'); params.push(str(req.query.machine, 60)); }
     const all = await db.all(`SELECT s.id, s.slip_no, s.slip_date, s.shift, s.category, s.product_name, s.size, s.machine,
-                                s.planned_qty, s.good_pcs, s.rejected_pcs, ${STATUS_SQL} AS status
+                                s.planned_qty, s.good_pcs, s.rejected_pcs, s.extra_pct, ${STATUS_SQL} AS status
                               FROM slips s WHERE ${where.join(' AND ')} ORDER BY s.slip_date, s.id`, params);
     const slips = all.filter(x => x.status !== 'Cancelled');
     const ids = slips.map(x => x.id);
     const lines = ids.length ? await db.all(`SELECT * FROM slip_lines WHERE slip_id IN (${ids.map(() => '?').join(',')})`, ids) : [];
     const rec = can(req.user, 'reconcile');
+    const seeReq = can(req.user, 'see_required');
     const bySlip = new Map(slips.map(x => [x.id, x]));
     const mats = new Map();
-    const perSlip = new Map(slips.map(x => [x.id, { net_kg: 0, required_kg: 0, std_kg: 0, allowed_kg: 0, actual_kg: 0, issued: false }]));
+    const perSlip = new Map(slips.map(x => [x.id, { net_kg: 0, required_kg: 0, to_issue_kg: 0, std_kg: 0, allowed_kg: 0, actual_kg: 0, issued: false }]));
     for (const l of lines) {
       const sl = bySlip.get(l.slip_id);
       const key = l.material_name + '|' + l.unit;
-      const m = mats.get(key) || { material: l.material_name, unit: l.unit, required: 0, issued: 0, returned: 0, waste: 0, net: 0,
+      const m = mats.get(key) || { material: l.material_name, unit: l.unit, required: 0, to_issue: 0, issued: 0, returned: 0, waste: 0, net: 0,
         std: 0, allowed: 0, actual: 0, rec_slips: 0 };
       const net = l.qty_issued === null ? 0 : l.qty_issued - (l.qty_returned || 0);
-      m.required += l.qty_required || 0; m.issued += l.qty_issued || 0; m.returned += l.qty_returned || 0;
+      const ti = toIssue(l, sl.extra_pct) || 0;
+      m.required += l.qty_required || 0; m.to_issue += ti; m.issued += l.qty_issued || 0; m.returned += l.qty_returned || 0;
       m.waste += l.qty_waste || 0; m.net += net;
       const ps = perSlip.get(l.slip_id);
-      if (l.unit === 'kg') { ps.net_kg += net; ps.required_kg += l.qty_required || 0; }
+      if (l.unit === 'kg') { ps.net_kg += net; ps.required_kg += l.qty_required || 0; ps.to_issue_kg += ti; }
       if (l.qty_issued !== null) ps.issued = true;
       // Reconcile only completed slips, and only materials that were issued.
       if (sl.good_pcs !== null && l.qty_issued !== null) {
@@ -717,8 +743,9 @@ async function main() {
       mats.set(key, m);
     }
     const materials = [...mats.values()].map(m => {
-      const out = { material: m.material, unit: m.unit, required: round3(m.required), issued: round3(m.issued), returned: round3(m.returned),
-        waste: round3(m.waste), net: round3(m.net) };
+      const out = { material: m.material, unit: m.unit, required: round3(m.required), to_issue: round3(m.to_issue),
+        issued: round3(m.issued), returned: round3(m.returned), waste: round3(m.waste), net: round3(m.net) };
+      if (!seeReq) delete out.required;
       if (rec) Object.assign(out, { std: round3(m.std), allowed: round3(m.allowed), actual: round3(m.actual), variance: round3(m.actual - m.std),
         variance_pct: m.std ? round3((m.actual - m.std) / m.std * 100) : null, reconciled: m.rec_slips > 0 });
       return out;
@@ -727,7 +754,8 @@ async function main() {
       const p = perSlip.get(x.id);
       const o = { id: x.id, slip_no: x.slip_no, slip_date: x.slip_date, shift: x.shift, product: x.product_name, size: x.size,
         machine: x.machine, planned: x.planned_qty, good: x.good_pcs, rejected: x.rejected_pcs, status: x.status,
-        required_kg: round3(p.required_kg), net_kg: p.issued ? round3(p.net_kg) : null };
+        required_kg: round3(p.required_kg), to_issue_kg: round3(p.to_issue_kg), net_kg: p.issued ? round3(p.net_kg) : null };
+      if (!seeReq) delete o.required_kg;
       if (rec && x.good_pcs !== null && p.issued) Object.assign(o, { std_kg: round3(p.std_kg), allowed_kg: round3(p.allowed_kg),
         variance_kg: round3(p.actual_kg - p.std_kg), variance_pct: p.std_kg ? round3((p.actual_kg - p.std_kg) / p.std_kg * 100) : null });
       return o;

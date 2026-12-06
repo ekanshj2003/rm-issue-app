@@ -61,6 +61,8 @@ const MIGRATIONS = (pg) => [
   `ALTER TABLE slips ADD COLUMN ${pg ? 'IF NOT EXISTS ' : ''}cancelled_at TEXT`,
   `ALTER TABLE slips ADD COLUMN ${pg ? 'IF NOT EXISTS ' : ''}cancelled_by INTEGER`,
   `ALTER TABLE slips ADD COLUMN ${pg ? 'IF NOT EXISTS ' : ''}cancel_reason TEXT`,
+  // Extra % added on top of Qty required to get Qty to issue (kept per slip).
+  `ALTER TABLE slips ADD COLUMN ${pg ? 'IF NOT EXISTS ' : ''}extra_pct ${pg ? 'DOUBLE PRECISION' : 'REAL'}`,
 ];
 // Roles: the first version had admin/staff only.
 const ROLE_FIXES = [`UPDATE users SET role = 'plant_manager' WHERE role = 'staff'`];
