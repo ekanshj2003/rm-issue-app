@@ -26,7 +26,7 @@ const SCHEMA = (pg) => {
       id ${id}, product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
       material_id INTEGER NOT NULL REFERENCES materials(id), sort INTEGER NOT NULL DEFAULT 0,
       qty_per_1000 ${real} NOT NULL DEFAULT 0, wastage_pct ${real} NOT NULL DEFAULT 0,
-      gsm TEXT NOT NULL DEFAULT '', width_mm TEXT NOT NULL DEFAULT '')`,
+      gsm TEXT NOT NULL DEFAULT '', width_mm TEXT NOT NULL DEFAULT '', width_m ${real}, length_m ${real})`,
     `CREATE TABLE IF NOT EXISTS slips (
       id ${id}, slip_no TEXT NOT NULL UNIQUE, product_id INTEGER REFERENCES products(id) ON DELETE SET NULL,
       category TEXT NOT NULL, product_name TEXT NOT NULL, size TEXT NOT NULL DEFAULT '', format_no TEXT NOT NULL DEFAULT '',
@@ -44,6 +44,12 @@ const SCHEMA = (pg) => {
     `CREATE INDEX IF NOT EXISTS lines_slip ON slip_lines(slip_id)`,
   ];
 };
+
+// Columns added after the first version (safe to run every start).
+const MIGRATIONS = (pg) => [
+  `ALTER TABLE bom_lines ADD COLUMN ${pg ? 'IF NOT EXISTS ' : ''}width_m ${pg ? 'DOUBLE PRECISION' : 'REAL'}`,
+  `ALTER TABLE bom_lines ADD COLUMN ${pg ? 'IF NOT EXISTS ' : ''}length_m ${pg ? 'DOUBLE PRECISION' : 'REAL'}`,
+];
 
 const TABLES = ['settings', 'users', 'materials', 'products', 'bom_lines', 'slips', 'slip_lines'];
 
@@ -87,6 +93,7 @@ async function open() {
       } finally { client.release(); }
     };
     for (const s of SCHEMA(true)) await pool.query(s);
+    for (const s of MIGRATIONS(true)) await pool.query(s);
     return api;
   }
 
@@ -101,6 +108,7 @@ async function open() {
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
   for (const s of SCHEMA(false)) db.exec(s);
+  for (const s of MIGRATIONS(false)) { try { db.exec(s); } catch (e) { /* column already there */ } }
   const api = {
     kind: 'sqlite',
     all: async (sql, p = []) => db.prepare(sql).all(...p),

@@ -300,13 +300,64 @@ function viewPassword() {
 // ================= ADMIN =================
 const lockNote = () => h('div', { class: 'lock' }, '🔒', h('span', {}, 'Admin only. Staff never see these figures — they only see the calculated quantities on each slip.'));
 
+// ---------- BOM helpers: paste from Excel ----------
+const ALIASES = [[/\bcons\b\.?/g, 'construction'], [/\bglue\b/g, 'hot melt'], [/\bpulp\b/g, 'fluff pulp'],
+  [/\bcuff\b/g, 'leg cuff'], [/^elastic$/, 'spandex elastic'], [/\bsap\b/g, 'sap']];
+const tokens = (s, alias) => {
+  let t = String(s).toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (alias) for (const [re, to] of ALIASES) t = t.replace(re, to);
+  return new Set(t.split(' ').filter(Boolean));
+};
+// Best existing material for a pasted name, or null when nothing fits well.
+function matchMaterial(name, materials) {
+  const exact = materials.find(m => m.name.trim().toLowerCase() === name.trim().toLowerCase());
+  if (exact) return exact;
+  const p = tokens(name, true);
+  let best = null, bestScore = 0;
+  for (const m of materials.filter(x => x.active)) {
+    const q = tokens(m.name, false);
+    const hit = [...p].filter(x => q.has(x)).length;
+    if (!hit) continue;
+    const contain = hit / p.size, jac = hit / new Set([...p, ...q]).size;
+    const score = contain + jac / 10;
+    if (contain >= 0.5 && score > bestScore) { best = m; bestScore = score; }
+  }
+  return best;
+}
+const toNum = (c) => { const t = String(c).replace(/,/g, '').trim(); return /^-?\d*\.?\d+$/.test(t) ? Number(t) : null; };
+const metres = (v) => (v === null ? null : v > 5 ? v / 1000 : v); // 165 (mm) → 0.165 m
+
+// Each pasted row: Sr | Material | … | GSM | Width (m) | Length (m) | Weight per pc (g)  — or just Material … Weight.
+function parseBomPaste(text) {
+  const rows = [];
+  for (const line of String(text).split(/\r?\n/)) {
+    const cells = line.split('\t');
+    const mi = cells.findIndex(c => /[a-z]/i.test(c) && toNum(c) === null);
+    if (mi < 0) continue;
+    const name = cells[mi].trim();
+    if (/^(sr|s\.?\s*no|material|total|grand total)\b/i.test(name)) continue;
+    const nums = cells.slice(mi + 1).map(toNum).filter(n => n !== null);
+    if (!nums.length) continue;
+    let gsm = null, w = null, l = null, weight = null;
+    if (nums.length >= 3) { [gsm, w, l] = nums; weight = nums.length >= 4 ? nums[3] : null; w = metres(w); l = metres(l); }
+    else weight = nums[nums.length - 1];
+    const calc = gsm && w && l ? gsm * w * l : null;
+    rows.push({ name, gsm, width_m: w, length_m: l, per_pc: calc ?? weight,
+      mismatch: calc !== null && weight !== null && Math.abs(calc - weight) > 0.001 * Math.max(1, weight) ? weight : null });
+  }
+  return rows;
+}
+const g4 = (n) => (n === null || n === undefined || n === '' ? '' : Number(n).toLocaleString('en-IN', { maximumFractionDigits: 4 }));
+
 async function viewBom(arg) {
-  const [products, materials] = await Promise.all([api('GET', '/api/admin/products'), api('GET', '/api/admin/materials')]);
-  const activeMats = materials.filter(m => m.active);
+  const [products, materialsIn] = await Promise.all([api('GET', '/api/admin/products'), api('GET', '/api/admin/materials')]);
+  const materials = materialsIn;
   const selId = arg === 'new' ? 'new' : Number(arg) || (products[0] && products[0].id) || 'new';
   const p = selId === 'new' ? { category: 'Baby Pant', name: '', size: '', format_no: 'RM/F-02', std_weight_g: '', active: 1, bom: [] }
     : products.find(x => x.id === selId);
   if (!p) { location.hash = '#/bom'; return; }
+  const unitOf = (mid) => (materials.find(m => m.id === Number(mid)) || {}).unit || '';
+  const n = (v) => (v === '' || v === null || v === undefined || Number.isNaN(Number(v)) ? null : Number(v));
 
   // product list
   const list = h('div', { class: 'card plist' }, h('a', { href: '#/bom/new', class: selId === 'new' ? 'sel' : '' }, h('b', {}, '+ Add product')));
@@ -318,7 +369,7 @@ async function viewBom(arg) {
         x.active ? h('span', { class: 'muted' }, x.bom.length) : h('span', { class: 'pill off' }, 'off'))));
   }
 
-  // header fields
+  // product fields
   const cat = h('input', { value: p.category, list: 'cats' });
   const cats = h('datalist', { id: 'cats' }, ['Baby Pant', 'Baby Diaper', 'Adult Pant', 'Adult Diaper', 'Period Panty', ...products.map(x => x.category)]
     .filter((v, i, a) => a.indexOf(v) === i).map(c => h('option', { value: c })));
@@ -329,42 +380,57 @@ async function viewBom(arg) {
   const active = h('select', {}, h('option', { value: '1' }, 'Active'), h('option', { value: '0' }, 'Inactive (hidden from staff)'));
   active.value = p.active ? '1' : '0';
 
-  // BOM lines
-  const lines = p.bom.map(b => ({ ...b }));
+  // BOM lines, kept per piece: grams for kg items, pieces for pcs items
+  const toLine = (b) => ({ material_id: b.material_id, gsm: b.gsm || '', width_m: b.width_m ?? (b.width_mm ? Number(b.width_mm) / 1000 : ''),
+    length_m: b.length_m ?? '', wastage_pct: b.wastage_pct ?? 0,
+    per_pc: unitOf(b.material_id) === 'kg' ? b.qty_per_1000 : (b.qty_per_1000 ?? 0) / 1000 });
+  const lines = p.bom.map(toLine);
+  const calcOf = (l) => { const g = n(l.gsm), w = n(l.width_m), le = n(l.length_m); return g && w && le ? g * w * le : null; };
+  const perPc = (l) => calcOf(l) ?? n(l.per_pc);
+
   const tbody = h('tbody');
+  const totalCell = h('td', { class: 'calc' });
   const check = h('div', { class: 'check' });
-  const matOptions = (curId) => {
-    const s = h('select', {}, h('option', { value: '' }, '— material —'),
+  const drawCheck = () => {
+    const g = lines.filter(l => unitOf(l.material_id) === 'kg').reduce((a, l) => a + (perPc(l) || 0), 0);
+    totalCell.textContent = g4(g) + ' g';
+    const target = Number(std.value);
+    check.className = 'check' + (target && Math.abs(g - target) / target > 0.05 ? ' warn' : '');
+    check.textContent = `Total weight per pc: ${g4(g)} g (kg items, before wastage)` +
+      (target ? ` · Standard weight: ${g4(target)} g · Difference ${g4(g - target)} g` : ' · Tip: enter the standard weight above to compare');
+  };
+  const matSelect = (curId) => {
+    const s = h('select', { style: 'min-width:230px' }, h('option', { value: '' }, '— material —'),
       materials.filter(m => m.active || m.id === curId).map(m => h('option', { value: m.id }, `${m.name} (${m.unit})`)));
     s.value = curId || ''; return s;
   };
-  const unitOf = (mid) => (materials.find(m => m.id === Number(mid)) || {}).unit || '';
-  const drawCheck = () => {
-    const g = lines.filter(l => unitOf(l.material_id) === 'kg').reduce((a, l) => a + (Number(l.qty_per_1000) || 0), 0);
-    const target = Number(std.value);
-    check.className = 'check' + (target && Math.abs(g - target) / target > 0.05 ? ' warn' : '');
-    check.textContent = `BOM weight: ${fmt(g)} g per pc (sum of kg items before wastage)` +
-      (target ? ` · Standard weight: ${fmt(target)} g · Difference ${fmt(g - target)} g` : '');
-  };
   const draw = () => {
     tbody.replaceChildren(...lines.map((l, i) => {
-      const m = matOptions(l.material_id);
-      const q = h('input', { type: 'number', step: 'any', min: 0, value: l.qty_per_1000 ?? '', style: 'width:110px' });
-      const w = h('input', { type: 'number', step: 'any', min: 0, value: l.wastage_pct ?? 0, style: 'width:80px' });
-      const gsm = h('input', { value: l.gsm || '', style: 'width:70px' });
-      const wid = h('input', { value: l.width_mm || '', style: 'width:80px' });
-      const unit = h('td', { class: 'muted' }, unitOf(l.material_id));
-      const per = h('td', { class: 'muted num' });
-      const updPer = () => { per.textContent = q.value === '' ? '' : unitOf(l.material_id) === 'kg' ? fmt(q.value) + ' g' : fmt(q.value / 1000, 4); };
-      m.addEventListener('change', () => { l.material_id = Number(m.value) || null; unit.textContent = unitOf(l.material_id); updPer(); drawCheck(); });
-      q.addEventListener('input', () => { l.qty_per_1000 = q.value; updPer(); drawCheck(); });
-      w.addEventListener('input', () => (l.wastage_pct = w.value));
-      gsm.addEventListener('input', () => (l.gsm = gsm.value));
-      wid.addEventListener('input', () => (l.width_mm = wid.value));
-      updPer();
+      const inp = (key, w, ph) => {
+        const el = h('input', { type: 'number', step: 'any', min: 0, value: l[key] ?? '', style: `width:${w}px`, placeholder: ph || '' });
+        el.addEventListener('input', () => { l[key] = el.value; refresh(); });
+        return el;
+      };
+      const m = matSelect(l.material_id);
+      const unit = h('td', { class: 'muted' });
+      const gsm = inp('gsm', 64), wid = inp('width_m', 74, 'm'), len = inp('length_m', 74, 'm');
+      const pp = inp('per_pc', 90), was = inp('wastage_pct', 64);
+      const per1000 = h('td', { class: 'muted num' });
+      const refresh = () => {
+        const u = unitOf(l.material_id); unit.textContent = u;
+        const c = calcOf(l);
+        pp.disabled = c !== null;
+        if (c !== null) pp.value = +c.toFixed(6);
+        pp.title = c !== null ? 'GSM × Width × Length' : '';
+        const v = perPc(l);
+        per1000.textContent = v === null ? '' : u === 'kg' ? fmt(v) + ' kg' : fmt(v * 1000, 0) + ' ' + u;
+        drawCheck();
+      };
+      m.addEventListener('change', () => { l.material_id = Number(m.value) || null; refresh(); });
+      refresh();
       const mv = (d) => { const j = i + d; if (j < 0 || j >= lines.length) return; [lines[i], lines[j]] = [lines[j], lines[i]]; draw(); };
-      return h('tr', {}, h('td', { class: 'muted' }, i + 1), h('td', {}, m), unit, h('td', {}, gsm), h('td', {}, wid),
-        h('td', {}, q), per, h('td', {}, w),
+      return h('tr', {}, h('td', { class: 'muted' }, i + 1), h('td', {}, m), unit, h('td', {}, gsm), h('td', {}, wid), h('td', {}, len),
+        h('td', {}, pp), h('td', {}, was), per1000,
         h('td', { style: 'white-space:nowrap' }, h('button', { class: 'icon', title: 'Move up', onclick: () => mv(-1) }, '↑'), ' ',
           h('button', { class: 'icon', title: 'Move down', onclick: () => mv(1) }, '↓'), ' ',
           h('button', { class: 'icon', title: 'Remove', onclick: () => { lines.splice(i, 1); draw(); } }, '✕')));
@@ -372,16 +438,68 @@ async function viewBom(arg) {
     drawCheck();
   };
   std.addEventListener('input', drawCheck);
-  draw();
+
+  // ----- paste from Excel -----
+  const pasteBox = h('textarea', { placeholder: 'Copy the BOM rows in Excel (Sr, Material, GSM, Width, Length, Weight) and paste here — Ctrl+V / Cmd+V', style: 'min-height:110px;font-family:monospace;font-size:12px' });
+  const pvBody = h('tbody');
+  const pvNote = h('div', { class: 'muted', style: 'font-size:12px;margin:8px 0' });
+  let parsed = [];
+  const NEW = '__new__';
+  const renderPreview = () => {
+    parsed = parseBomPaste(pasteBox.value);
+    pvNote.textContent = parsed.length ? `${parsed.length} material rows found. Check the “Use as” column, then add them.` :
+      (pasteBox.value.trim() ? 'No material rows found. Copy whole rows from Excel, including the material name column.' : '');
+    pvBody.replaceChildren(...parsed.map(r => {
+      const hit = matchMaterial(r.name, materials);
+      const sel = h('select', {},
+        h('option', { value: NEW }, `+ New material: ${r.name}`),
+        materials.filter(m => m.active).map(m => h('option', { value: m.id }, m.name)));
+      sel.value = hit ? String(hit.id) : NEW;
+      r.sel = sel;
+      return h('tr', {}, h('td', {}, r.name), h('td', { class: 'num' }, g4(r.gsm)), h('td', { class: 'num' }, g4(r.width_m)),
+        h('td', { class: 'num' }, g4(r.length_m)),
+        h('td', { class: 'calc' }, g4(r.per_pc), r.mismatch !== null ? h('div', { style: 'font-weight:400;font-size:11px;color:#8a4b00' }, `sheet says ${g4(r.mismatch)}`) : null),
+        h('td', {}, sel));
+    }));
+    pvWrap.hidden = !parsed.length;
+  };
+  pasteBox.addEventListener('input', renderPreview);
+  const pvWrap = h('div', { hidden: true },
+    h('div', { class: 'tablewrap' }, h('table', { class: 't' },
+      h('thead', {}, h('tr', {}, ['Pasted name', 'GSM', 'Width (m)', 'Length (m)', 'g per pc', 'Use as'].map(x => h('th', {}, x)))), pvBody)));
+  const applyPaste = async (replace) => {
+    if (!parsed.length) return;
+    if (replace && lines.length && !confirm('Replace all BOM lines below with the pasted rows?')) return;
+    const newNames = parsed.filter(r => r.sel.value === NEW).map(r => ({ name: r.name, unit: 'kg' }));
+    let ids = {};
+    if (newNames.length) {
+      ids = (await api('POST', '/api/admin/materials/bulk', { items: newNames })).ids;
+      for (const [nm, id] of Object.entries(ids)) if (!materials.find(m => m.id === id)) materials.push({ id, name: nm, unit: 'kg', active: 1 });
+    }
+    const rows = parsed.map(r => ({
+      material_id: r.sel.value === NEW ? ids[r.name] : Number(r.sel.value),
+      gsm: r.gsm ?? '', width_m: r.width_m ?? '', length_m: r.length_m ?? '', per_pc: r.per_pc ?? '', wastage_pct: 0,
+    }));
+    if (replace) lines.splice(0, lines.length, ...rows); else lines.push(...rows);
+    pasteBox.value = ''; renderPreview(); pasteCard.hidden = true; draw();
+    toast(`${rows.length} lines added — check them and click Save BOM`);
+  };
+  const pasteCard = h('div', { class: 'card', hidden: true, style: 'border:2px dashed #9db3d9' },
+    h('h2', {}, 'Paste from Excel'),
+    h('p', { class: 'muted', style: 'margin-top:-6px;font-size:13px' },
+      'Sheets and film: GSM, Width (m) and Length (m) — weight per pc is worked out as GSM × Width × Length. SAP, pulp, glue, elastic: just the grams per pc. Width/length in mm also work. Blank rows and the total row are skipped.'),
+    pasteBox, pvNote, pvWrap,
+    h('div', { class: 'row', style: 'margin-top:12px' },
+      h('button', { class: 'btn', onclick: () => applyPaste(true) }, 'Replace BOM with these'),
+      h('button', { class: 'btn ghost', onclick: () => applyPaste(false) }, 'Add below existing lines'),
+      h('span', { class: 'spacer' }),
+      h('button', { class: 'btn ghost', onclick: () => { pasteCard.hidden = true; } }, 'Close')));
 
   const copyFrom = h('select', {}, h('option', { value: '' }, 'Copy BOM from…'),
     products.filter(x => x.id !== selId && x.bom.length).map(x => h('option', { value: x.id }, `${x.category} — ${x.name}${x.size ? ' · ' + x.size : ''}`)));
   copyFrom.addEventListener('change', () => {
     const src = products.find(x => x.id === Number(copyFrom.value));
-    if (src && (!lines.length || confirm('Replace the lines below with a copy?'))) {
-      lines.splice(0, lines.length, ...src.bom.map(b => ({ material_id: b.material_id, qty_per_1000: b.qty_per_1000, wastage_pct: b.wastage_pct, gsm: b.gsm, width_mm: b.width_mm })));
-      draw();
-    }
+    if (src && (!lines.length || confirm('Replace the lines below with a copy?'))) { lines.splice(0, lines.length, ...src.bom.map(toLine)); draw(); }
     copyFrom.value = '';
   });
 
@@ -389,8 +507,13 @@ async function viewBom(arg) {
   const save = async () => {
     err.textContent = '';
     if (lines.some(l => !l.material_id)) { err.textContent = 'Choose a material on every BOM line (or remove empty lines).'; return; }
+    const bom = lines.map(l => {
+      const v = perPc(l) || 0;
+      return { material_id: l.material_id, gsm: l.gsm === '' || l.gsm === null ? '' : String(l.gsm), width_m: n(l.width_m), length_m: n(l.length_m),
+        wastage_pct: n(l.wastage_pct) || 0, qty_per_1000: unitOf(l.material_id) === 'kg' ? v : v * 1000 };
+    });
     const body = { category: cat.value, name: name.value, size: size.value, format_no: formatNo.value, std_weight_g: std.value,
-      active: active.value === '1', bom: lines };
+      active: active.value === '1', bom };
     try {
       const r = selId === 'new' ? await api('POST', '/api/admin/products', body) : await api('PUT', '/api/admin/products/' + selId, body);
       toast('BOM saved');
@@ -403,7 +526,7 @@ async function viewBom(arg) {
   } }, 'Delete product');
 
   $app.replaceChildren(
-    h('h1', {}, 'BOM master'), h('p', { class: 'sub' }, 'Material needed per 1,000 pcs for each product and size.'),
+    h('h1', {}, 'BOM master'), h('p', { class: 'sub' }, 'Material needed per piece for each product and size.'),
     lockNote(),
     h('div', { class: 'split' }, list,
       h('div', {},
@@ -411,18 +534,23 @@ async function viewBom(arg) {
           h('div', { class: 'grid' }, h('label', { class: 'f' }, 'Category', cat, cats), h('label', { class: 'f' }, 'Product name', name),
             h('label', { class: 'f' }, 'Size', size), h('label', { class: 'f' }, 'Format No. (on slip)', formatNo),
             h('label', { class: 'f' }, 'Standard weight per pc (g)', std), h('label', { class: 'f' }, 'Status', active))),
+        pasteCard,
         h('div', { class: 'card' },
-          h('div', { class: 'row', style: 'margin-bottom:12px' }, h('h2', { style: 'margin:0' }, 'Bill of materials'), h('span', { class: 'spacer' }),
-            copyFrom.options.length > 1 ? h('div', { style: 'width:260px' }, copyFrom) : null),
+          h('div', { class: 'row', style: 'margin-bottom:12px' }, h('h2', { style: 'margin:0' }, 'Bill of materials (per pc)'), h('span', { class: 'spacer' }),
+            h('button', { class: 'btn small', onclick: () => { pasteCard.hidden = false; pasteBox.focus(); } }, '📋 Paste from Excel'),
+            copyFrom.options.length > 1 ? h('div', { style: 'width:230px' }, copyFrom) : null),
           h('div', { class: 'tablewrap' }, h('table', { class: 't' },
-            h('thead', {}, h('tr', {}, ['Sr', 'Material', 'Unit', 'GSM', 'Width (mm)', 'Qty per 1,000 pcs', 'Per pc', 'Wastage %', '']
-              .map(x => h('th', {}, x)))), tbody)),
+            h('thead', {}, h('tr', {}, ['Sr', 'Material', 'Unit', 'GSM', 'Width (m)', 'Length (m)', 'Weight per pc (g)', 'Wastage %', 'Per 1,000 pcs', '']
+              .map(x => h('th', {}, x)))), tbody,
+            h('tfoot', {}, h('tr', {}, h('td', { colspan: 6, style: 'text-align:right' }, 'Total weight per pc'), totalCell, h('td', { colspan: 3 }))))),
           h('div', { class: 'row', style: 'margin-top:12px' },
-            h('button', { class: 'btn ghost small', onclick: () => { lines.push({ material_id: null, qty_per_1000: '', wastage_pct: 0, gsm: '', width_mm: '' }); draw(); } }, '+ Add material line'),
-            h('span', { class: 'muted', style: 'font-size:12px' }, 'kg items: kg per 1,000 pcs (= grams per pc). pcs items: pcs per 1,000 pcs (e.g. 1,000 ÷ 42 = 23.81 poly bags).')),
+            h('button', { class: 'btn ghost small', onclick: () => { lines.push({ material_id: null, gsm: '', width_m: '', length_m: '', per_pc: '', wastage_pct: 0 }); draw(); } }, '+ Add material line'),
+            h('span', { class: 'muted', style: 'font-size:12px' }, 'Fill GSM, Width and Length for sheets and film — weight is worked out. For SAP, pulp, glue and elastic type the grams. For pcs items (poly bags) type pieces per pc, e.g. 1 ÷ 42 = 0.0238.')),
           h('br'), check),
         err, h('div', { class: 'row' }, h('button', { class: 'btn', onclick: save }, 'Save BOM'), h('span', { class: 'spacer' }), del))));
+  draw();
 }
+
 
 async function viewMaterials() {
   const mats = await api('GET', '/api/admin/materials');

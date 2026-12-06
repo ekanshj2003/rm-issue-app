@@ -78,7 +78,9 @@ async function main() {
     return (await bomFor(db, productId)).map((b, i) => {
       const raw = (plannedQty / 1000) * b.qty_per_1000 * (1 + (b.wastage_pct || 0) / 100);
       return {
-        sr: i + 1, material_name: b.material_name, unit: b.unit, gsm: b.gsm, width_mm: b.width_mm,
+        sr: i + 1, material_name: b.material_name, unit: b.unit, gsm: b.gsm,
+        // BOM keeps width in metres; the slip shows millimetres.
+        width_mm: b.width_m ? String(Math.round(b.width_m * 1000)) : b.width_mm,
         // Countable items (pcs / roll) are rounded up to whole numbers.
         qty_required: ['pcs', 'roll'].includes(b.unit) ? Math.ceil(raw - 1e-9) : round2(raw),
       };
@@ -230,6 +232,17 @@ async function main() {
     const r = await db.run('INSERT INTO materials (name, unit) VALUES (?, ?) RETURNING id', [name, str(req.body.unit, 10) || 'kg']);
     res.json({ id: r.id });
   }));
+  app.post('/api/admin/materials/bulk', auth, adminOnly, wrap(async (req, res) => {
+    const out = {};
+    for (const it of Array.isArray(req.body.items) ? req.body.items.slice(0, 100) : []) {
+      const name = str(it.name, 120);
+      if (!name) continue;
+      const found = await db.get('SELECT id FROM materials WHERE lower(name) = lower(?)', [name]);
+      out[name] = found ? found.id
+        : (await db.run('INSERT INTO materials (name, unit) VALUES (?, ?) RETURNING id', [name, str(it.unit, 10) || 'kg'])).id;
+    }
+    res.json({ ids: out });
+  }));
   app.put('/api/admin/materials/:id', auth, adminOnly, wrap(async (req, res) => {
     const id = Number(req.params.id);
     const m = await db.get('SELECT * FROM materials WHERE id = ?', [id]);
@@ -272,9 +285,10 @@ async function main() {
       }
       let i = 0;
       for (const l of lines) {
-        await t.run(`INSERT INTO bom_lines (product_id, material_id, sort, qty_per_1000, wastage_pct, gsm, width_mm)
-                     VALUES (?,?,?,?,?,?,?)`,
-          [id, Number(l.material_id), i++, num(l.qty_per_1000) || 0, num(l.wastage_pct) || 0, str(l.gsm, 20), str(l.width_mm, 20)]);
+        await t.run(`INSERT INTO bom_lines (product_id, material_id, sort, qty_per_1000, wastage_pct, gsm, width_mm, width_m, length_m)
+                     VALUES (?,?,?,?,?,?,?,?,?)`,
+          [id, Number(l.material_id), i++, num(l.qty_per_1000) || 0, num(l.wastage_pct) || 0, str(l.gsm, 20),
+            str(l.width_mm, 20), num(l.width_m), num(l.length_m)]);
       }
       return id;
     });
