@@ -60,31 +60,33 @@ computers can't install it from a plain `http://192.168…` office-network addre
 To set the first admin password yourself, start it with `ADMIN_PASSWORD=yourpassword npm start`
 (on Windows PowerShell: `$env:ADMIN_PASSWORD="yourpassword"; npm start`).
 
-## Run it online (access from anywhere)
+## Run it online for free (access from anywhere)
 
-Any Node.js host with a **persistent disk** works (Render with a disk, Railway with a volume, or a small VPS).
+| Part | Service | Free plan |
+| --- | --- | --- |
+| Database (BOMs, slips, users) | [Neon](https://neon.com) Postgres | 1 GB storage, does not expire |
+| App | [Render](https://render.com) web service | sleeps after 15 min idle; first open then takes about a minute |
 
-| Setting | Value |
-| --- | --- |
-| Build command | `npm install` |
-| Start command | `npm start` |
-| `DB_PATH` | a path on the persistent disk, e.g. `/data/app.db` |
-| `ADMIN_PASSWORD` | your first admin password |
+1. Neon: create a project, copy its **connection string** (starts with `postgresql://`).
+2. Render: **New → Web Service** → this repo → Build `npm install`, Start `npm start`, Instance **Free**.
+3. Environment variables: `DATABASE_URL` = the Neon connection string, `ADMIN_PASSWORD` = your first admin password.
 
-Without a persistent disk the host wipes the database on every restart — all BOMs and slips would be lost.
+With `DATABASE_URL` set, the app stores everything in Neon, so nothing is lost when Render restarts or sleeps.
+Without it, the app uses a local file (`data/app.db`) — fine on an office computer, but not on Render's free plan.
 
 ## Backups
 
-Admin → **Settings** → **Download backup** saves the whole database (BOMs, slips, users) as one file. Do this every week.
-To restore, stop the app, replace the database file (`data/app.db`, or your `DB_PATH`) with the backup, and start it again.
+Admin → **Settings** → **Download backup** saves the whole database (BOMs, slips, users) as one JSON file. Do this every week.
 
 ## Files
 
 | File | What it is |
 | --- | --- |
-| `server.js` | Server, database, login and all calculations |
+| `server.js` | Server, login and all calculations |
+| `db.js` | Database: Neon/Postgres when `DATABASE_URL` is set, else a local file |
+| `render.yaml` | Optional one-click Render setup (free plan) |
 | `public/app.js` | The screens (slips, BOM master, users, settings) |
 | `public/print.html` | The printable RM Issue Slip |
 | `public/logo.png` | Company logo printed on the slip |
 | `public/manifest.webmanifest`, `public/sw.js`, `public/icons/` | What makes it installable as an app |
-| `data/app.db` | The database (created on first start, not in Git) |
+| `data/app.db` | Local database file when running without `DATABASE_URL` (not in Git) |
