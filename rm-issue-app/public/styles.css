@@ -147,3 +147,4 @@ details.card > summary { list-style: revert; }
 .kv { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px 18px; }
 .kvk { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); font-weight: 700; }
 .kvv { font-weight: 700; color: var(--navy); }
+.pill.edited { background: #FFF1DB; color: #8a4b00; margin-left: 4px; }

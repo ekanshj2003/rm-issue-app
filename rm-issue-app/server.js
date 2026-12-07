@@ -17,8 +17,8 @@ const TZ = 'Asia/Kolkata';
 
 // Who may do what.
 const ROLES = {
-  admin: { label: 'Admin', perms: ['bom', 'users', 'plan', 'issue', 'cancel', 'delete', 'reconcile', 'unlock', 'see_required'] },
-  plant_manager: { label: 'Plant Manager', perms: ['plan', 'cancel', 'see_required'] },
+  admin: { label: 'Admin', perms: ['bom', 'users', 'plan', 'issue', 'cancel', 'delete', 'reconcile', 'unlock', 'see_required', 'reports'] },
+  plant_manager: { label: 'Plant Manager', perms: ['plan', 'cancel', 'see_required', 'reports'] },
   store_manager: { label: 'Store Manager', perms: ['issue'] },
 };
 const can = (user, perm) => !!(ROLES[user.role] && ROLES[user.role].perms.includes(perm));
@@ -673,7 +673,7 @@ async function main() {
     const lines = await db.all('SELECT * FROM slip_lines WHERE slip_id = ? ORDER BY sr', [s.id]);
     s.lines = shapeLines(req.user, lines, s.extra_pct, await lineTotals(db, [s.id]));
     s.movements = await db.all(`SELECT mv.id, mv.doc_no, mv.type, mv.doc_date, mv.doc_time, mv.person, mv.remarks, mv.cancelled_at,
-        mv.cancel_reason, mv.created_by, (SELECT COUNT(*) FROM movement_lines ml WHERE ml.movement_id = mv.id) AS line_count
+        mv.cancel_reason, mv.created_by, mv.edit_count, (SELECT COUNT(*) FROM movement_lines ml WHERE ml.movement_id = mv.id) AS line_count
       FROM movements mv WHERE mv.order_id = ? ORDER BY mv.id`, [s.id]);
     s.created_by_name = await nameOf(s.created_by);
     if (s.cancelled_by) s.cancelled_by_name = await nameOf(s.cancelled_by);
@@ -919,6 +919,8 @@ async function main() {
     }
     m.created_by_name = await nameOf(m.created_by);
     if (m.cancelled_by) m.cancelled_by_name = await nameOf(m.cancelled_by);
+    m.edits = await db.all('SELECT * FROM movement_edits WHERE movement_id = ? ORDER BY id', [id]);
+    for (const e of m.edits) e.edited_by_name = await nameOf(e.edited_by);
     return m;
   };
   app.get('/api/movements/:id', auth, wrap(async (req, res) => {
@@ -929,13 +931,99 @@ async function main() {
   app.get('/api/movements', auth, wrap(async (req, res) => {
     const q = `%${str(req.query.q, 60).toLowerCase()}%`;
     const type = MOVE[req.query.type] ? req.query.type : null;
-    res.json(await db.all(`SELECT mv.id, mv.doc_no, mv.type, mv.doc_date, mv.doc_time, mv.person, mv.cancelled_at,
+    res.json(await db.all(`SELECT mv.id, mv.doc_no, mv.type, mv.doc_date, mv.doc_time, mv.person, mv.cancelled_at, mv.edit_count,
         s.id AS order_id, s.slip_no, s.product_name, s.size, s.machine,
         (SELECT COUNT(*) FROM movement_lines ml WHERE ml.movement_id = mv.id) AS line_count
       FROM movements mv JOIN slips s ON s.id = mv.order_id
       WHERE (lower(mv.doc_no) LIKE ? OR lower(mv.person) LIKE ? OR lower(s.slip_no) LIKE ? OR lower(s.machine) LIKE ? OR lower(s.product_name) LIKE ?)
         ${type ? 'AND mv.type = ?' : ''}
       ORDER BY mv.id DESC LIMIT 300`, type ? [q, q, q, q, q, type] : [q, q, q, q, q]));
+  }));
+
+  // Edit an issue or return slip: same people and limits as cancelling. A reason is required, and the slip keeps a
+  // list of every edit (who, when, why, old → new) that shows on the slip page and the printout.
+  app.put('/api/movements/:id', auth, need('issue'), wrap(async (req, res) => {
+    const b = req.body;
+    const m = await db.get('SELECT * FROM movements WHERE id = ?', [Number(req.params.id)]);
+    if (!m) return res.status(404).json({ error: 'Not found' });
+    if (m.cancelled_at) throw bad('This slip is cancelled');
+    if (b.edit_count !== undefined && Number(b.edit_count) !== Number(m.edit_count || 0)) {
+      return res.status(409).json({ error: 'Someone else changed this slip just now. Reload and try again.' });
+    }
+    const admin = can(req.user, 'unlock');
+    if (!admin && m.doc_date !== todayIST()) throw bad('Only slips made today can be edited here. Ask Admin for older slips.');
+    const s = await getSlip(db, m.order_id);
+    if (s.status === 'Cancelled') throw bad('This order is cancelled');
+    if (!admin && s.status === 'Completed') throw bad('The production report is already entered. Ask Admin to edit this slip.');
+    const reason = str(b.reason, 300);
+    if (reason.length < 3) throw bad('Write the reason for editing');
+    const M = MOVE[m.type];
+    const person = 'person' in b ? str(b.person, 80) : m.person;
+    if (person.length < 2) throw bad(`Write the name of the person the material is ${M.person}`);
+    const remarks = 'remarks' in b ? str(b.remarks, 300) : m.remarks;
+    const input = (Array.isArray(b.lines) ? b.lines : []).map(l => ({ id: Number(l.order_line_id), roll_lot: str(l.roll_lot, 60),
+      remarks: str(l.remarks, 120), raw: l.qty }));
+
+    await db.tx(async (t) => {
+      const lines = await t.all('SELECT * FROM slip_lines WHERE slip_id = ?', [s.id]);
+      const old = await t.all('SELECT * FROM movement_lines WHERE movement_id = ? ORDER BY id', [m.id]);
+      const all = await lineTotals(t, [s.id]);
+      const rows = [];
+      for (const o of lines) {
+        const l = input.find(x => x.id === o.id);
+        const was = old.filter(x => x.order_line_id === o.id);
+        const wasQ = round3(was.reduce((a, x) => a + Number(x.qty), 0));
+        const q = l ? qty(l.raw, `${o.material_name}: qty`) || 0 : wasQ;
+        if (q && o.unit !== 'kg' && !Number.isInteger(q)) throw bad(`${o.material_name}: enter whole ${o.unit}`);
+        const rl = l ? l.roll_lot : (was[0] ? was[0].roll_lot : ''), rm = l ? l.remarks : (was[0] ? was[0].remarks : '');
+        // Totals of every other slip of this order (this slip taken out).
+        const tt = all.get(o.id) || { issued: 0, returned: 0 };
+        const issuedX = round3(tt.issued - (m.type === 'issue' ? wasQ : 0));
+        const returnedX = round3(tt.returned - (m.type === 'return' ? wasQ : 0));
+        const issued = m.type === 'issue' ? issuedX + q : issuedX, returned = m.type === 'return' ? returnedX + q : returnedX;
+        const net = round3(issued - returned);
+        if (m.type === 'issue') {
+          const bal = round3((toIssue(o, s.extra_pct) || 0) - (issuedX - returnedX));
+          if (q > wasQ + 1e-9 && q > bal + 1e-9 && rm.length < 3) {
+            throw bad(`${o.material_name}: ${q} is more than the balance to issue (${Math.max(bal, 0)}). Write the reason in Remarks to issue extra.`);
+          }
+          if (net < -1e-9) throw bad(`${o.material_name}: ${returned} has already been returned, so this slip can't issue less than ${round3(returned - issuedX)}. Edit the return slip first.`);
+        } else if (net < -1e-9) {
+          throw bad(`${o.material_name}: return ${q} is more than issued and not yet returned (${round3(issuedX - returnedX)})`);
+        }
+        if (o.qty_waste !== null && o.qty_waste !== undefined && o.qty_waste > net + 1e-9) {
+          throw bad(`${o.material_name}: waste entered (${o.qty_waste}) would be more than net consumed (${net}). Correct the waste first.`);
+        }
+        if (q) rows.push({ o, q, roll_lot: rl, remarks: rm, wasQ, was });
+        else if (wasQ) rows.push({ o, q: 0, wasQ, was, removed: true });
+      }
+      if (!rows.some(r => r.q)) throw bad('Enter the quantity for at least one material. To remove the whole slip, cancel it instead.');
+
+      // What changed, in words.
+      const ch = [];
+      if (person !== m.person) ch.push(`${M.person[0].toUpperCase() + M.person.slice(1)}: ${m.person} → ${person}`);
+      for (const r of rows) {
+        const u = r.o.unit, w = r.was[0] || {};
+        if (r.removed) { ch.push(`${r.o.material_name}: ${r.wasQ} ${u} → removed`); continue; }
+        if (!r.was.length) ch.push(`${r.o.material_name}: added ${r.q} ${u}`);
+        else if (Math.abs(r.q - r.wasQ) > 1e-9) ch.push(`${r.o.material_name}: ${r.wasQ} → ${r.q} ${u}`);
+        if (r.was.length && (w.roll_lot || '') !== r.roll_lot) ch.push(`${r.o.material_name} roll/lot: ${w.roll_lot || '—'} → ${r.roll_lot || '—'}`);
+        if (r.was.length && (w.remarks || '') !== r.remarks) ch.push(`${r.o.material_name} remarks: ${w.remarks || '—'} → ${r.remarks || '—'}`);
+      }
+      if (remarks !== m.remarks) ch.push(`Remarks: ${m.remarks || '—'} → ${remarks || '—'}`);
+      if (!ch.length) throw bad('Nothing was changed');
+
+      await t.run('DELETE FROM movement_lines WHERE movement_id = ?', [m.id]);
+      for (const r of rows.filter(x => x.q)) {
+        await t.run('INSERT INTO movement_lines (movement_id, order_line_id, material_name, unit, roll_lot, qty, remarks) VALUES (?,?,?,?,?,?,?)',
+          [m.id, r.o.id, r.o.material_name, r.o.unit, r.roll_lot, r.q, r.remarks]);
+      }
+      const at = now(), changes = ch.join('\n');
+      await t.run('UPDATE movements SET person = ?, remarks = ?, edit_count = ? WHERE id = ?', [person, remarks, Number(m.edit_count || 0) + 1, m.id]);
+      await t.run('INSERT INTO movement_edits (movement_id, edited_by, edited_at, reason, changes) VALUES (?,?,?,?,?)', [m.id, req.user.id, at, reason, changes]);
+      await log(t, req.user, `${m.type}_edited`, `${m.doc_no} · reason: ${reason} · ${ch.join('; ')}`.slice(0, 1500), s);
+    });
+    res.json({ ok: true });
   }));
 
   // Cancel an issue or return slip: Store Manager on the day it was made, Admin any time. The number is kept.
@@ -974,7 +1062,7 @@ async function main() {
   // ================= Consumption & reconciliation =================
   // Consumption (all roles): to issue, issued, returned, waste and net consumed per material (from issue and return slips).
   // Reconciliation (admin only): actual net consumed vs BOM standard for the good pieces produced. Cancelled orders are left out.
-  app.get('/api/reports/consumption', auth, wrap(async (req, res) => {
+  app.get('/api/reports/consumption', auth, need('reports'), wrap(async (req, res) => {
     const today = todayIST();
     const from = isDate(req.query.from || '') ? req.query.from : today.slice(0, 8) + '01';
     const to = isDate(req.query.to || '') ? req.query.to : today;
@@ -1045,7 +1133,7 @@ async function main() {
         net_kg: round3(materials.filter(m => m.unit === 'kg').reduce((a, m) => a + m.net, 0)) } });
   }));
 
-  app.get('/api/reports/filters', auth, wrap(async (req, res) => {
+  app.get('/api/reports/filters', auth, need('reports'), wrap(async (req, res) => {
     res.json({
       products: await db.all('SELECT DISTINCT product_name AS name, size FROM slips ORDER BY product_name, size'),
       machines: (await db.all("SELECT DISTINCT machine FROM slips WHERE machine != '' ORDER BY machine")).map(r => r.machine),

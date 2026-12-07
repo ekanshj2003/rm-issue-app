@@ -58,6 +58,11 @@ const SCHEMA = (pg) => {
       id ${id}, movement_id INTEGER NOT NULL REFERENCES movements(id) ON DELETE CASCADE, order_line_id INTEGER NOT NULL,
       material_name TEXT NOT NULL, unit TEXT NOT NULL, roll_lot TEXT NOT NULL DEFAULT '', qty ${real} NOT NULL,
       remarks TEXT NOT NULL DEFAULT '')`,
+    // Every change to an issue / return slip: who, when, why and what changed.
+    `CREATE TABLE IF NOT EXISTS movement_edits (
+      id ${id}, movement_id INTEGER NOT NULL REFERENCES movements(id) ON DELETE CASCADE, edited_by INTEGER, edited_at TEXT NOT NULL,
+      reason TEXT NOT NULL DEFAULT '', changes TEXT NOT NULL DEFAULT '')`,
+    `CREATE INDEX IF NOT EXISTS move_edits ON movement_edits(movement_id)`,
     `CREATE INDEX IF NOT EXISTS mov_order ON movements(order_id)`,
     `CREATE INDEX IF NOT EXISTS movl_mov ON movement_lines(movement_id)`,
     `CREATE INDEX IF NOT EXISTS movl_line ON movement_lines(order_line_id)`,
@@ -83,15 +88,16 @@ const MIGRATIONS = (pg) => [
   `ALTER TABLE slips ADD COLUMN ${pg ? 'IF NOT EXISTS ' : ''}extra_pct ${pg ? 'DOUBLE PRECISION' : 'REAL'}`,
   `ALTER TABLE slips ADD COLUMN ${pg ? 'IF NOT EXISTS ' : ''}machine_id INTEGER`,
   `ALTER TABLE slips ADD COLUMN ${pg ? 'IF NOT EXISTS ' : ''}sku_id INTEGER`,
+  `ALTER TABLE movements ADD COLUMN ${pg ? 'IF NOT EXISTS ' : ''}edit_count INTEGER NOT NULL DEFAULT 0`,
 ];
 // Roles: the first version had admin/staff only.
 const ROLE_FIXES = [`UPDATE users SET role = 'plant_manager' WHERE role = 'staff'`];
 
 const TABLES = ['settings', 'users', 'materials', 'products', 'bom_lines', 'machines', 'skus', 'slips', 'slip_lines',
-  'movements', 'movement_lines', 'audit_log'];
+  'movements', 'movement_lines', 'movement_edits', 'audit_log'];
 
 // Postgres returns COUNT/BIGINT as strings — turn numeric-looking id/count fields into numbers.
-const NUMERIC_KEYS = new Set(['n', 'm', 'used', 'bom_count', 'expires_at', 'id', 'line_count', 'order_id', 'order_line_id', 'movement_id']);
+const NUMERIC_KEYS = new Set(['n', 'm', 'used', 'bom_count', 'expires_at', 'id', 'line_count', 'order_id', 'order_line_id', 'movement_id', 'edit_count']);
 function fixRow(r) {
   if (!r) return r;
   for (const k of Object.keys(r)) if (NUMERIC_KEYS.has(k) && typeof r[k] === 'string') r[k] = Number(r[k]);

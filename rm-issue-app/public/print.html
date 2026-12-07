@@ -73,7 +73,7 @@ const autoPrint = (page) => {
     const vp = vg !== '' ? vg / s.std_weight_g : '';
     const sign = (v, d) => (v === '' ? '' : (v > 0 ? '+' : '') + fmt(v, d));
     const act = s.movements.filter(m => !m.cancelled_at);
-    const list = (t) => act.filter(m => m.type === t).map(m => `${m.doc_no} (${dmy(m.doc_date)} ${m.doc_time}, ${m.person})`).join(';  ') || '—';
+    const list = (t) => act.filter(m => m.type === t).map(m => `${m.doc_no}${m.edit_count ? " [edited]" : ""} (${dmy(m.doc_date)} ${m.doc_time}, ${m.person})`).join(';  ') || '—';
 
     page.replaceChildren(...[
       header(st, s.format_no),

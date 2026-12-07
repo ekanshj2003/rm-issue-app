@@ -54,5 +54,10 @@
   .foot { font-size: 8px; color: var(--grey); font-style: italic; margin-top: 4mm; }
   .cx { border: 2px solid #B42318; color: #B42318; font-weight: 700; text-align: center; padding: 4px; margin-top: 3mm; font-size: 12px; }
   .err { text-align: center; padding: 60px; color: #B42318; }
+  .edn { border: 2px solid #C77700; color: #8a4b00; font-weight: 700; text-align: center; padding: 3px; margin-top: 3mm; font-size: 11px; }
+  table.ed { width: 100%; border-collapse: collapse; font-size: 8.5px; margin-top: 1mm; }
+  table.ed th { background: #FFF1DB; color: #8a4b00; border: 1px solid #d9b98a; padding: 2px 4px; text-align: left; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  table.ed td { border: 1px solid #d9b98a; padding: 2px 4px; vertical-align: top; }
+  table.ed td.rs { font-weight: 700; }
   .slips { font-size: 9px; color: var(--grey); margin-top: 2mm; line-height: 1.5; }
   .slips b { color: var(--navy); }

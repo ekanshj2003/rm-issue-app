@@ -44,6 +44,16 @@ async function api(method, url, body) {
 
 const state = { me: null, settings: {} };
 const isAdmin = () => state.me && state.me.role === 'admin';
+// Print a slip without opening a new window: load the print page in a hidden frame and print from there.
+function printDoc(url) {
+  document.querySelectorAll('iframe.printframe').forEach(f => f.remove());
+  const f = h('iframe', { class: 'printframe', src: url + (url.includes('?') ? '&' : '?') + 'auto=1', title: 'print',
+    style: 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden' });
+  document.body.append(f);
+  setTimeout(() => f.remove(), 10 * 60 * 1000);
+}
+const printBtn = (url, label = 'Print', cls = 'btn small') => h('button', { class: cls, type: 'button', onclick: () => printDoc(url) }, label);
+const editedPill = (n) => h('span', { class: 'pill edited', title: 'Open the slip to see what was changed and why' }, n > 1 ? `Edited ×${n}` : 'Edited');
 const canDo = (p) => !!(state.me && (state.me.perms || []).includes(p));
 
 // ---------- layout ----------
@@ -56,7 +66,7 @@ function renderNav() {
   const cur = location.hash.split('/')[1] || 'slips';
   const link = (key, label) => h('a', { href: '#/' + key, class: cur === key ? 'active' : '' }, label);
   const nav = document.getElementById('nav');
-  const items = [canDo('plan') ? link('new', '+ New order') : null, link('slips', 'Orders & slips'), link('consumption', 'Consumption')].filter(Boolean);
+  const items = [canDo('plan') ? link('new', '+ New order') : null, link('slips', 'Orders & slips'), canDo('reports') ? link('consumption', 'Consumption') : null].filter(Boolean);
   if (isAdmin()) items.push(h('span', { class: 'sep' }),
     link('bom', 'BOM master'), link('materials', 'Materials'), link('masters', 'Machines'), link('users', 'Users'), link('activity', 'Activity'), link('settings', 'Settings'));
   document.getElementById('pwLink').hidden = !isAdmin();
@@ -87,7 +97,7 @@ async function route() {
   const k0 = location.hash.split('/')[1];
   if (!state.me) return k0 === 'install' ? viewInstall() : viewLogin();
   const [, key = 'slips', arg] = location.hash.split('/');
-  if ((adminRoutes.has(key) && !isAdmin()) || (key === 'new' && !canDo('plan')) || (['issue', 'return'].includes(key) && !canDo('issue'))) { location.hash = '#/slips'; return; }
+  if ((adminRoutes.has(key) && !isAdmin()) || (key === 'new' && !canDo('plan')) || (['issue', 'return'].includes(key) && !canDo('issue')) || (key === 'consumption' && !canDo('reports'))) { location.hash = '#/slips'; return; }
   render(h('p', { class: 'muted' }, 'Loading…'));
   try { await (routes[key] || viewSlips)(arg); }
   catch (e) { render(h('div', { class: 'card err' }, e.message)); }
@@ -162,9 +172,9 @@ async function viewSlips(tab) {
         h('td', {}, h('a', { href: '#/move/' + r.id }, r.doc_no)), h('td', {}, dmy(r.doc_date)), h('td', {}, r.doc_time),
         h('td', {}, r.person), h('td', {}, h('a', { href: '#/slip/' + r.order_id }, r.slip_no)),
         h('td', {}, `${r.product_name}${r.size ? ' · ' + r.size : ''}`), h('td', {}, r.machine), h('td', { class: 'muted' }, r.line_count),
-        h('td', {}, r.cancelled_at ? statusPill('Cancelled') : h('span', { class: 'pill' }, 'Done')),
+        h('td', {}, r.cancelled_at ? statusPill('Cancelled') : h('span', { class: 'pill' }, 'Done'), r.edit_count ? editedPill(r.edit_count) : null),
         h('td', { class: 'num', style: 'white-space:nowrap' }, h('a', { class: 'btn small ghost', href: '#/move/' + r.id }, 'Open'), ' ',
-          h('a', { class: 'btn small', href: '/print-move.html?id=' + r.id, target: '_blank' }, 'Print'))))
+          printBtn('/print-move.html?id=' + r.id))))
         : [h('tr', {}, h('td', { colspan: 10, class: 'empty' }, `No ${tab} slips yet. Open a production order and click “+ ${tab === 'issue' ? 'Issue' : 'Return'} slip”.`))]));
     }
   };
@@ -362,8 +372,8 @@ async function viewSlip(id) {
     h('tbody', {}, s.movements.map(m => h('tr', { style: m.cancelled_at ? 'opacity:.6' : '' },
       h('td', {}, h('a', { href: '#/move/' + m.id }, m.doc_no)), h('td', {}, typePill(m.type)), h('td', {}, dmy(m.doc_date)), h('td', {}, m.doc_time),
       h('td', {}, m.person), h('td', { class: 'muted' }, m.line_count),
-      h('td', {}, m.cancelled_at ? statusPill('Cancelled') : h('span', { class: 'pill' }, 'Done')),
-      h('td', { class: 'num' }, h('a', { class: 'btn small ghost', href: '/print-move.html?id=' + m.id, target: '_blank' }, 'Print')))))))
+      h('td', {}, m.cancelled_at ? statusPill('Cancelled') : h('span', { class: 'pill' }, 'Done'), m.edit_count ? editedPill(m.edit_count) : null),
+      h('td', { class: 'num' }, printBtn('/print-move.html?id=' + m.id, 'Print', 'btn small ghost')))))))
     : h('p', { class: 'muted' }, canIssueNow ? 'No issue slips yet. Click “+ Issue slip” to issue material.' : 'No issue slips yet.');
 
   const cancelBtn = canDo('cancel') && !cancelled && (isAdmin() || s.status === 'Planned')
@@ -402,7 +412,7 @@ async function viewSlip(id) {
       h('span', { class: 'spacer' }),
       canIssueNow ? h('a', { class: 'btn', href: '#/issue/' + s.id }, '+ Issue slip') : null,
       canReturnNow ? h('a', { class: 'btn ghost', href: '#/return/' + s.id }, '+ Return slip') : null,
-      h('a', { class: 'btn ghost', href: '/print.html?id=' + s.id, target: '_blank' }, 'Print order')),
+      printBtn('/print.html?id=' + s.id, 'Print order', 'btn ghost')),
     cancelled ? h('div', { class: 'check warn', style: 'margin-bottom:16px' },
       h('b', {}, 'Cancelled'), ` on ${when(s.cancelled_at)} by ${s.cancelled_by_name || '—'}: ${s.cancel_reason || ''}. `,
       'It is left out of the Consumption report and cannot be edited.') : null,
@@ -468,7 +478,7 @@ async function viewMoveNew(type, orderId) {
     try {
       const { id } = await api('POST', `/api/slips/${s.id}/movements`, { type, person: person.value, remarks: slipRemarks.value, lines });
       toast(isIssue ? 'Issue slip saved' : 'Return slip saved');
-      window.open('/print-move.html?id=' + id + '&auto=1', '_blank');
+      printDoc('/print-move.html?id=' + id);
       location.hash = '#/move/' + id;
     } catch (e) { err.textContent = e.message; saveBtn.disabled = false; }
   });
@@ -499,25 +509,96 @@ async function viewMoveNew(type, orderId) {
   person.focus();
 }
 
-// ---------- view one issue / return slip ----------
+// ---------- view one issue / return slip (and edit it, with reason) ----------
 async function viewMove(id) {
   const m = await api('GET', '/api/movements/' + id);
   const isIssue = m.type === 'issue';
   const o = m.order || {};
   const kg = m.lines.filter(l => l.unit === 'kg').reduce((a, l) => a + l.qty, 0);
-  const canCancel = canDo('issue') && !m.cancelled_at && (isAdmin() || (m.doc_date === today() && o.status !== 'Completed'));
+  const allowed = canDo('issue') && !m.cancelled_at && o.status !== 'Cancelled' && (isAdmin() || (m.doc_date === today() && o.status !== 'Completed'));
+  const canCancel = allowed;
   const cancelBtn = canCancel ? h('button', { class: 'btn danger', onclick: async () => {
     const reason = prompt(`Cancel ${m.doc_no}? Its quantities will be taken off the order. Write the reason:`);
     if (reason === null) return;
     try { await api('POST', `/api/movements/${m.id}/cancel`, { reason }); toast('Slip cancelled'); route(); } catch (e) { toast(e.message, true); }
   } }, 'Cancel slip') : null;
   const kv = (k, v) => h('div', {}, h('div', { class: 'kvk' }, k), h('div', { class: 'kvv' }, v || '—'));
+
+  // Edit history: who, when, why and what changed.
+  const histCard = m.edits && m.edits.length ? h('div', { class: 'card', style: 'border-left:4px solid #C77700' },
+    h('h2', {}, `Edited ${m.edits.length} time${m.edits.length > 1 ? 's' : ''}`),
+    h('div', { class: 'tablewrap' }, h('table', { class: 't' },
+      h('thead', {}, h('tr', {}, ['#', 'When (24-hr)', 'Edited by', 'Reason', 'What was changed'].map(x => h('th', {}, x)))),
+      h('tbody', {}, m.edits.map((e, i) => h('tr', {}, h('td', { class: 'muted' }, i + 1), h('td', { style: 'white-space:nowrap' }, when(e.edited_at)),
+        h('td', {}, e.edited_by_name || '—'), h('td', { style: 'font-weight:700' }, e.reason),
+        h('td', { style: 'font-size:13px' }, e.changes.split('\n').map(c => h('div', {}, c))))))))) : null;
+
+  // Edit form (hidden until "Edit slip" is clicked).
+  let editCard = null, editBtn = null;
+  if (allowed) {
+    const s = await api('GET', '/api/slips/' + o.id);
+    const mine = new Map(m.lines.map(l => [l.order_line_id, l]));
+    const person = h('input', { value: m.person });
+    const rem = h('input', { value: m.remarks || '' });
+    const reason = h('textarea', { placeholder: 'Why is this slip being changed? (required — shows on the slip)', style: 'min-height:54px' });
+    const err = h('div', { class: 'err' });
+    const rows = s.lines.map(l => {
+      const d = l.unit === 'kg' ? 2 : 0, cur = mine.get(l.id);
+      const curQ = cur ? cur.qty : 0;
+      // What this slip could hold: everything else on the order stays as it is.
+      const room = isIssue ? Math.max((l.balance || 0) + curQ, 0) : Math.max((l.net || 0) + curQ, 0);
+      const q = h('input', { type: 'number', step: l.unit === 'kg' ? 'any' : 1, min: 0, style: 'width:100px', value: cur ? cur.qty : '' });
+      const lot = h('input', { style: 'width:120px', value: cur ? cur.roll_lot : '' });
+      const rmk = h('input', { style: 'min-width:140px', value: cur ? cur.remarks : '' });
+      const warn = h('div', { style: 'font-size:11px;color:var(--danger)' });
+      q.addEventListener('input', () => {
+        const v = Number(q.value || 0);
+        warn.textContent = v > room + 1e-9 ? (isIssue ? 'More than balance — write the reason in Remarks' : `Max ${fmt(room, d)}`) : '';
+      });
+      const off = !isIssue && !cur && !(l.net > 0);
+      if (off) [q, lot, rmk].forEach(x => { x.disabled = true; });
+      return { l, q, lot, rmk, tr: h('tr', { style: off ? 'opacity:.5' : '' },
+        h('td', { class: 'muted' }, l.sr), h('td', {}, l.material_name), h('td', {}, l.unit),
+        h('td', { class: 'num' }, cur ? fmt(curQ, d) : '–'), h('td', { class: 'num' }, fmt(room, d)),
+        h('td', {}, q, warn), h('td', {}, lot), h('td', {}, rmk)) };
+    });
+    const save = h('button', { class: 'btn' }, 'Save changes');
+    save.addEventListener('click', async () => {
+      err.textContent = '';
+      if (reason.value.trim().length < 3) { err.textContent = 'Write the reason for editing.'; reason.focus(); return; }
+      save.disabled = true;
+      try {
+        await api('PUT', '/api/movements/' + m.id, { edit_count: m.edit_count || 0, reason: reason.value, person: person.value, remarks: rem.value,
+          lines: rows.filter(r => !r.q.disabled).map(r => ({ order_line_id: r.l.id, qty: r.q.value, roll_lot: r.lot.value, remarks: r.rmk.value })) });
+        toast('Slip updated — the change and reason are recorded');
+        route();
+      } catch (e) { err.textContent = e.message; save.disabled = false; }
+    });
+    editCard = h('div', { class: 'card', hidden: true, style: 'border:2px solid var(--navy)' },
+      h('h2', {}, `Edit ${m.doc_no}`),
+      h('p', { class: 'muted', style: 'margin-top:-6px;font-size:13px' },
+        'Change the quantities, names or remarks. The old and new values, your name, the time and the reason are saved and shown on this slip and its printout. Clear a quantity to take that material off this slip.'),
+      h('div', { class: 'grid', style: 'margin-bottom:14px' },
+        h('label', { class: 'f' }, isIssue ? 'Issued to *' : 'Returned by *', person), h('label', { class: 'f' }, 'Remarks', rem)),
+      h('div', { class: 'tablewrap' }, h('table', { class: 't' },
+        h('thead', {}, h('tr', {}, ['Sr', 'Material', 'Unit', 'On this slip now', isIssue ? 'Can issue (balance)' : 'Can return', 'New qty', 'Roll / Lot No.', 'Remarks']
+          .map(x => h('th', {}, x)))),
+        h('tbody', {}, rows.map(r => r.tr)))),
+      h('label', { class: 'f', style: 'margin-top:14px' }, 'Reason for editing *', reason),
+      err,
+      h('div', { class: 'row', style: 'margin-top:10px' }, save,
+        h('button', { class: 'btn ghost', onclick: () => { editCard.hidden = true; editBtn.hidden = false; } }, 'Close without saving')));
+    editBtn = h('button', { class: 'btn ghost', onclick: () => { editCard.hidden = false; editBtn.hidden = true; editCard.scrollIntoView({ block: 'start' }); } }, '✎ Edit slip');
+  }
+
   render(
     h('p', {}, h('a', { href: '#/slip/' + o.id }, `← Production order ${o.slip_no}`)),
-    h('div', { class: 'row' }, h('h1', {}, `${isIssue ? 'Issue' : 'Return'} slip ${m.doc_no} `, m.cancelled_at ? statusPill('Cancelled') : typePill(m.type)),
-      h('span', { class: 'spacer' }), h('a', { class: 'btn', href: '/print-move.html?id=' + m.id, target: '_blank' }, 'Print')),
+    h('div', { class: 'row' }, h('h1', {}, `${isIssue ? 'Issue' : 'Return'} slip ${m.doc_no} `, m.cancelled_at ? statusPill('Cancelled') : typePill(m.type),
+      m.edit_count ? ' ' : null, m.edit_count ? editedPill(m.edit_count) : null),
+      h('span', { class: 'spacer' }), editBtn, printBtn('/print-move.html?id=' + m.id, 'Print', 'btn')),
     m.cancelled_at ? h('div', { class: 'check warn', style: 'margin:10px 0 16px' }, h('b', {}, 'Cancelled'),
       ` on ${when(m.cancelled_at)} by ${m.cancelled_by_name || '—'}: ${m.cancel_reason || ''}. Its quantities are not counted.`) : null,
+    editCard,
     h('div', { class: 'card' }, h('div', { class: 'kv' },
       kv('Date', dmy(m.doc_date)), kv('Time (24-hr)', m.doc_time), kv(isIssue ? 'Issued to' : 'Returned by', m.person),
       kv(isIssue ? 'Issued by' : 'Received by', m.created_by_name), kv(isIssue ? 'From' : 'To', 'RM Store'),
@@ -530,13 +611,14 @@ async function viewMove(id) {
         h('td', {}, l.width_mm), h('td', {}, l.unit), h('td', {}, l.roll_lot), h('td', { class: 'calc' }, fmt(l.qty, l.unit === 'kg' ? 2 : 0)),
         h('td', {}, l.remarks)))),
       h('tfoot', {}, h('tr', {}, h('td', { colspan: 6, style: 'text-align:right' }, 'Total (kg items)'), h('td', { class: 'num' }, fmt(kg)), h('td', {})))))),
+    histCard,
     h('div', { class: 'row' }, h('span', { class: 'spacer' }), cancelBtn,
-      !canCancel && canDo('issue') && !isAdmin() && !m.cancelled_at ? h('span', { class: 'muted', style: 'font-size:12px' }, 'Only slips made today can be cancelled by the store. Ask Admin for older ones.') : null));
+      !allowed && canDo('issue') && !isAdmin() && !m.cancelled_at ? h('span', { class: 'muted', style: 'font-size:12px' }, 'Only slips made today (before the production report) can be edited or cancelled by the store. Ask Admin for older ones.') : null));
 }
 
 const ACTIONS = { slip_created: 'Order created', slip_changed: 'Order changed', slip_cancelled: 'Order cancelled', slip_restored: 'Order restored',
   slip_deleted: 'Order deleted', issue_created: 'Issue slip', return_created: 'Return slip', issue_cancelled: 'Issue slip cancelled',
-  return_cancelled: 'Return slip cancelled', machine_added: 'Machine added', machine_changed: 'Machine changed', sku_added: 'SKU added',
+  return_cancelled: 'Return slip cancelled', issue_edited: 'Issue slip edited', return_edited: 'Return slip edited', machine_added: 'Machine added', machine_changed: 'Machine changed', sku_added: 'SKU added',
   sku_changed: 'SKU changed', bom_saved: 'BOM saved', product_deleted: 'Product deleted', user_added: 'User added',
   user_changed: 'User changed', password_changed: 'Password changed', material_added: 'Material added',
   material_changed: 'Material changed', settings_changed: 'Settings changed', backup_downloaded: 'Backup downloaded' };

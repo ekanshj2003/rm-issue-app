@@ -27,11 +27,13 @@ The order page adds up all issue and return slips: issued, returned, balance to 
 | Create a production order; change plan and planned qty | Yes | Until Completed | No |
 | Make issue slips | Yes | No | Until the order is Completed |
 | Make return slips | Yes | No | Yes |
+| Edit an issue / return slip (reason required; old → new is shown on the slip and printout) | Any time | No | Same day, before Completed |
 | Cancel an issue / return slip (reason required) | Any time | No | Same day, before Completed |
 | Enter waste and the production report | Yes | No | Yes |
 | Cancel an order (reason required) | Any time | Only before any issue slip | No |
 | Restore a cancelled order, delete an order | Yes | No | No |
-| See and print orders and slips, Consumption tab | Yes | Yes | Yes |
+| See and print orders and slips | Yes | Yes | Yes |
+| Consumption tab | Yes | Yes | No |
 | See Qty required (BOM) and the extra % | Yes | Yes | No |
 | BOM-vs-actual reconciliation | Yes | No | No |
 
@@ -41,6 +43,8 @@ Safeguards:
 - Every change is recorded (who, when, what). Each order has a History panel; Admin sees everything under **Activity**.
 - Issue: more than the balance to issue needs a reason in Remarks. Return: never more than issued and not yet returned.
 - Waste can't be more than net consumed; the production report needs at least one issue slip.
+- An edited slip keeps its number and time. It shows **Edited** with a list of every change: who, when, the reason and old → new values. An issue slip can't be edited below what was already returned.
+- Print buttons print straight from the same window; no new window opens.
 - An issue slip whose material was already returned can't be cancelled until the return slip is cancelled.
 - Numbers: a deleted order's number goes to the next new order. Cancelled orders and cancelled slips keep their numbers.
 - If two people save the same order at once, the second is stopped with "Reload".
