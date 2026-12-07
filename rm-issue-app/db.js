@@ -43,6 +43,24 @@ const SCHEMA = (pg) => {
     `CREATE TABLE IF NOT EXISTS audit_log (
       id ${id}, at TEXT NOT NULL, user_id INTEGER, username TEXT NOT NULL DEFAULT '', slip_id INTEGER, slip_no TEXT NOT NULL DEFAULT '',
       action TEXT NOT NULL, details TEXT NOT NULL DEFAULT '')`,
+    // Masters picked from dropdowns on the production order.
+    `CREATE TABLE IF NOT EXISTS machines (id ${id}, name TEXT NOT NULL UNIQUE, active INTEGER NOT NULL DEFAULT 1)`,
+    `CREATE TABLE IF NOT EXISTS skus (
+      id ${id}, code TEXT NOT NULL UNIQUE, brand TEXT NOT NULL DEFAULT '', product_id INTEGER REFERENCES products(id) ON DELETE SET NULL,
+      active INTEGER NOT NULL DEFAULT 1)`,
+    // Issue and return slips: many per production order (slips = production orders).
+    `CREATE TABLE IF NOT EXISTS movements (
+      id ${id}, doc_no TEXT NOT NULL UNIQUE, order_id INTEGER NOT NULL REFERENCES slips(id) ON DELETE CASCADE,
+      type TEXT NOT NULL, doc_date TEXT NOT NULL, doc_time TEXT NOT NULL DEFAULT '', person TEXT NOT NULL DEFAULT '',
+      remarks TEXT NOT NULL DEFAULT '', created_by INTEGER, created_at TEXT NOT NULL,
+      cancelled_at TEXT, cancelled_by INTEGER, cancel_reason TEXT)`,
+    `CREATE TABLE IF NOT EXISTS movement_lines (
+      id ${id}, movement_id INTEGER NOT NULL REFERENCES movements(id) ON DELETE CASCADE, order_line_id INTEGER NOT NULL,
+      material_name TEXT NOT NULL, unit TEXT NOT NULL, roll_lot TEXT NOT NULL DEFAULT '', qty ${real} NOT NULL,
+      remarks TEXT NOT NULL DEFAULT '')`,
+    `CREATE INDEX IF NOT EXISTS mov_order ON movements(order_id)`,
+    `CREATE INDEX IF NOT EXISTS movl_mov ON movement_lines(movement_id)`,
+    `CREATE INDEX IF NOT EXISTS movl_line ON movement_lines(order_line_id)`,
     `CREATE INDEX IF NOT EXISTS audit_slip ON audit_log(slip_id)`,
     `CREATE INDEX IF NOT EXISTS bom_product ON bom_lines(product_id)`,
     `CREATE INDEX IF NOT EXISTS lines_slip ON slip_lines(slip_id)`,
@@ -63,14 +81,17 @@ const MIGRATIONS = (pg) => [
   `ALTER TABLE slips ADD COLUMN ${pg ? 'IF NOT EXISTS ' : ''}cancel_reason TEXT`,
   // Extra % added on top of Qty required to get Qty to issue (kept per slip).
   `ALTER TABLE slips ADD COLUMN ${pg ? 'IF NOT EXISTS ' : ''}extra_pct ${pg ? 'DOUBLE PRECISION' : 'REAL'}`,
+  `ALTER TABLE slips ADD COLUMN ${pg ? 'IF NOT EXISTS ' : ''}machine_id INTEGER`,
+  `ALTER TABLE slips ADD COLUMN ${pg ? 'IF NOT EXISTS ' : ''}sku_id INTEGER`,
 ];
 // Roles: the first version had admin/staff only.
 const ROLE_FIXES = [`UPDATE users SET role = 'plant_manager' WHERE role = 'staff'`];
 
-const TABLES = ['settings', 'users', 'materials', 'products', 'bom_lines', 'slips', 'slip_lines', 'audit_log'];
+const TABLES = ['settings', 'users', 'materials', 'products', 'bom_lines', 'machines', 'skus', 'slips', 'slip_lines',
+  'movements', 'movement_lines', 'audit_log'];
 
 // Postgres returns COUNT/BIGINT as strings — turn numeric-looking id/count fields into numbers.
-const NUMERIC_KEYS = new Set(['n', 'm', 'used', 'bom_count', 'expires_at', 'id']);
+const NUMERIC_KEYS = new Set(['n', 'm', 'used', 'bom_count', 'expires_at', 'id', 'line_count', 'order_id', 'order_line_id', 'movement_id']);
 function fixRow(r) {
   if (!r) return r;
   for (const k of Object.keys(r)) if (NUMERIC_KEYS.has(k) && typeof r[k] === 'string') r[k] = Number(r[k]);

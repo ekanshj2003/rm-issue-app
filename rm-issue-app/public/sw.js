@@ -1,7 +1,7 @@
 // Service worker: keeps the app's screens on the device so it opens fast like an installed app.
 // Data (/api) is never cached — slips and BOMs always come live from the server.
-const CACHE = 'rm-issue-v9';
-const SHELL = ['/', '/index.html', '/app.js', '/styles.css', '/print.html', '/logo.png', '/offline.html',
+const CACHE = 'rm-issue-v10';
+const SHELL = ['/', '/index.html', '/app.js', '/styles.css', '/print.html', '/print-move.html', '/print.css', '/logo.png', '/offline.html',
   '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {

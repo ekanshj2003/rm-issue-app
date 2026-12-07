@@ -4,34 +4,54 @@ Admin keeps a **BOM master** for every product and size. Staff choose a product 
 calculates the raw material required from the BOM and prints the **RM Issue Slip** (A4, one page) with the
 "Qty required" column filled in.
 
+## How the work flows
+
+1. **Plant Manager** makes a **production order** for one machine and one shift: product, planned qty, machine
+   (dropdown), Brand / SKU (type to search), operator. The order number (e.g. PO-0001) is automatic and the
+   location is always **RM Store**.
+2. **Store Manager** issues material against the order on **issue slips** (ISS-0001, ISS-0002 …) as many times as
+   needed. Each slip records who it was **issued to**, and the date and time are set automatically (24-hour).
+   Each issue slip prints on its own.
+3. Leftover material comes back on **return slips** (RET-0001 …), also as many as needed, with **returned by**.
+4. At the end the Store Manager enters waste per material and the production report (good / rejected pcs).
+   The order then shows **Completed**.
+
+The order page adds up all issue and return slips: issued, returned, balance to issue and net consumed.
+
 ## Who can do what
 
 | | Admin | Plant Manager | Store Manager |
 | --- | --- | --- | --- |
-| BOM master, materials, settings, activity log | Yes | No | No |
+| BOM master, materials, machines & SKUs, settings, activity log | Yes | No | No |
 | Users: add, edit, change role, disable, set passwords | Yes | No | No |
-| Change own password | Yes | No (ask Admin) | No (ask Admin) |
-| Create a slip (production plan per shift) | Yes | Yes | No |
-| Change the plan and planned qty (Qty required recalculates) | Yes | Until the slip is Completed | No |
-| Enter qty issued, returned, waste and the production report | Yes | No | Yes |
-| Cancel a slip (reason required) | Any time | Only before material is issued | No |
-| Restore a cancelled slip | Yes | No | No |
-| Delete a slip | Yes | No | No |
-| See and print slips, Consumption tab | Yes | Yes | Yes |
+| Create a production order; change plan and planned qty | Yes | Until Completed | No |
+| Make issue slips | Yes | No | Until the order is Completed |
+| Make return slips | Yes | No | Yes |
+| Cancel an issue / return slip (reason required) | Any time | No | Same day, before Completed |
+| Enter waste and the production report | Yes | No | Yes |
+| Cancel an order (reason required) | Any time | Only before any issue slip | No |
+| Restore a cancelled order, delete an order | Yes | No | No |
+| See and print orders and slips, Consumption tab | Yes | Yes | Yes |
+| See Qty required (BOM) and the extra % | Yes | Yes | No |
 | BOM-vs-actual reconciliation | Yes | No | No |
 
 Permissions are checked on the server, so nobody can get around them from the browser.
 
-Slip status: **Planned** → **Issued** (store has entered issued qty) → **Completed** (production report entered), or **Cancelled**.
-
 Safeguards:
-- Every change to a slip, BOM, material, user or setting is recorded (who, when, old → new). Each slip has a History panel; Admin sees everything under **Activity**, including deleted slips.
-- Slip numbers: a deleted slip's number is given to the next new slip, so there are no gaps. A cancelled slip keeps its number for good.
-- If two people edit the same slip, the second save is stopped with "Reload" so nobody overwrites another person's work.
-- Numbers are checked: no negatives, returned can't exceed issued, waste can't exceed net consumed, the production report needs material issued first.
-- Cancelled slips can't be edited and are left out of the Consumption report.
-- There is always at least one active Admin.
-- Login: 10 wrong passwords for one username locks that username (from that place) for 15 minutes; others in the office can still log in.
+- Every change is recorded (who, when, what). Each order has a History panel; Admin sees everything under **Activity**.
+- Issue: more than the balance to issue needs a reason in Remarks. Return: never more than issued and not yet returned.
+- Waste can't be more than net consumed; the production report needs at least one issue slip.
+- An issue slip whose material was already returned can't be cancelled until the return slip is cancelled.
+- Numbers: a deleted order's number goes to the next new order. Cancelled orders and cancelled slips keep their numbers.
+- If two people save the same order at once, the second is stopped with "Reload".
+- There is always at least one active Admin. Login locks a username for 15 minutes after 10 wrong passwords.
+
+## Upgrading from the earlier version
+
+On first start, the new version moves issued / returned quantities typed straight onto older orders into one issue
+slip and one return slip per order (marked "entered before issue slips"), and turns typed machine names into
+entries in the machine list. Existing order numbers (e.g. RMI-0001) stay; change the prefix for new orders under
+Settings (new installs use PO-).
 
 ## Qty required and Qty to issue
 
@@ -40,11 +60,11 @@ Qty required = Planned pcs ÷ 1,000 × Qty per 1,000 pcs × (1 + BOM wastage %)
 Qty to issue = Qty required × (1 + Extra to issue %)      (Settings, default 10 %)
 ```
 
-- **Store Manager** sees only *Qty to issue* — on the slip, the printed slip and the Consumption tab — and never the extra %.
+- **Store Manager** sees only *Qty to issue* — on the order, the issue form, the printouts and the Consumption tab — and never the extra %.
 - **Admin and Plant Manager** see both *Qty required (BOM)* and *Qty to issue*.
 - Each slip keeps the extra % in force when it was made; changing the setting affects new slips only.
 - Pieces (poly bags, cartons) are rounded up to whole numbers.
-- The printed slip shows only *Qty to issue*, because it goes to the store.
+- The printed order shows only *Qty to issue*, because it goes to the store.
 
 ## Consumption and reconciliation
 
@@ -132,7 +152,8 @@ Admin → **Settings** → **Download backup** saves the whole database (BOMs, s
 | `db.js` | Database: Neon/Postgres when `DATABASE_URL` is set, else a local file |
 | `render.yaml` | Optional one-click Render setup (free plan) |
 | `public/app.js` | The screens (slips, BOM master, users, settings) |
-| `public/print.html` | The printable RM Issue Slip |
+| `public/print.html` | Printable production order |
+| `public/print-move.html` | Printable issue slip / return slip |
 | `public/logo.png` | Company logo printed on the slip |
 | `public/manifest.webmanifest`, `public/sw.js`, `public/icons/` | What makes it installable as an app |
 | `data/app.db` | Local database file when running without `DATABASE_URL` (not in Git) |
