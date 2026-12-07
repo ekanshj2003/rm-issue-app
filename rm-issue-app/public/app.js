@@ -58,7 +58,7 @@ function renderNav() {
   const nav = document.getElementById('nav');
   const items = [canDo('plan') ? link('new', '+ New order') : null, link('slips', 'Orders & slips'), link('consumption', 'Consumption')].filter(Boolean);
   if (isAdmin()) items.push(h('span', { class: 'sep' }),
-    link('bom', 'BOM master'), link('materials', 'Materials'), link('masters', 'Machines & SKUs'), link('users', 'Users'), link('activity', 'Activity'), link('settings', 'Settings'));
+    link('bom', 'BOM master'), link('materials', 'Materials'), link('masters', 'Machines'), link('users', 'Users'), link('activity', 'Activity'), link('settings', 'Settings'));
   document.getElementById('pwLink').hidden = !isAdmin();
   nav.replaceChildren(...items);
   document.getElementById('dlBtn').hidden = isInstalled();
@@ -190,11 +190,13 @@ function skuPicker(skus, { value = null, disabled = false, productId = () => nul
     const pid = Number(productId()) || null;
     const words = input.value.toLowerCase().split(/\s+/).filter(Boolean);
     hits = skus.filter(k => (!pid || !k.product_id || k.product_id === pid) &&
-      words.every(w => label(k).toLowerCase().includes(w))).slice(0, 40);
+      words.every(w => `${label(k)} ${k.product_name || ''} ${k.size || ''}`.toLowerCase().includes(w))).slice(0, 40);
     idx = hits.length ? 0 : -1;
     list.replaceChildren(...(hits.length ? hits.map((k, i) => h('div', { class: 'combo-item' + (i === idx ? ' on' : ''),
-      onmousedown: (e) => { e.preventDefault(); pick(k); } }, h('b', {}, k.code), k.brand ? ' · ' + k.brand : ''))
-      : [h('div', { class: 'combo-empty' }, skus.length ? 'No matching SKU' : 'No SKUs yet — Admin adds them under Machines & SKUs')]));
+      onmousedown: (e) => { e.preventDefault(); pick(k); } }, h('b', {}, k.code), k.brand ? ' · ' + k.brand : '',
+        k.product_name ? h('span', { class: 'muted' }, `  —  ${k.product_name}${k.size ? ' · ' + k.size : ''}`) : ''))
+      : [h('div', { class: 'combo-empty' }, !skus.length ? 'No SKUs yet — Admin adds them to each product in the BOM master'
+        : pid ? 'No SKU for this product in the BOM master' : 'No matching SKU')]));
     list.hidden = false;
   };
   const pick = (k) => { cur = k; input.value = label(k); list.hidden = true; onPick(k); };
@@ -253,8 +255,9 @@ async function viewNew() {
   }
   const qty = h('input', { type: 'number', min: 1, step: 1, placeholder: 'e.g. 16000' });
   const plan = planFields({}, true, masters, {
-    productId: () => sel.value,
+    productId: () => null, // every SKU is offered; picking one chooses its product
     onSku: (k) => { if (k.product_id && String(k.product_id) !== sel.value && [...sel.options].some(o => o.value === String(k.product_id) && !o.disabled)) { sel.value = String(k.product_id); preview(); } },
+    // With a product chosen, the list shows only its SKUs; clearing the product shows all again.
   });
   sel.addEventListener('change', () => { const k = plan.sku.current(); if (k && k.product_id && String(k.product_id) !== sel.value) plan.sku.clear(); });
   const err = h('div', { class: 'err' });
@@ -299,7 +302,8 @@ async function viewNew() {
     h('h1', {}, 'New production order'),
     h('p', { class: 'sub' }, 'Plan one machine for one shift. Raw material is calculated from the BOM; the store then issues it on separate issue slips.'),
     h('div', { class: 'card' }, h('h2', {}, 'Product'),
-      h('div', { class: 'grid' }, h('label', { class: 'f' }, 'Product / size', sel), h('label', { class: 'f' }, 'Planned qty (pcs)', qty))),
+      h('p', { class: 'muted', style: 'margin-top:-6px;font-size:13px' }, 'Type the Brand / SKU — its product and BOM are chosen automatically.'),
+      h('div', { class: 'grid' }, plan.sku.el.parentElement, h('label', { class: 'f' }, 'Product / size', sel), h('label', { class: 'f' }, 'Planned qty (pcs)', qty))),
     h('div', { class: 'card' }, h('h2', {}, 'Production plan details'), plan.grid),
     previewCard, err, h('div', { class: 'row' }, saveBtn, h('a', { class: 'btn ghost', href: '#/slips' }, 'Cancel')));
 }
@@ -920,6 +924,27 @@ async function viewBom(arg) {
     copyFrom.value = '';
   });
 
+  // Brand / SKU names sold from this BOM. Picking one on a production order chooses this product.
+  const skus = (p.skus || []).map(k => ({ ...k }));
+  const skuBody = h('tbody');
+  const drawSkus = () => {
+    skuBody.replaceChildren(...skus.map((k, i) => {
+      const b = h('input', { value: k.brand || '', placeholder: 'Brand name' }); b.addEventListener('input', () => { k.brand = b.value; });
+      const c = h('input', { value: k.code || '', placeholder: 'SKU code' }); c.addEventListener('input', () => { k.code = c.value; });
+      return h('tr', {}, h('td', { class: 'muted' }, i + 1), h('td', {}, b), h('td', {}, c),
+        h('td', { class: 'muted' }, k.used ? `${k.used} orders` : ''),
+        h('td', { class: 'num' }, h('button', { class: 'icon', title: 'Remove', onclick: () => { skus.splice(i, 1); drawSkus(); } }, '✕')));
+    }));
+    if (!skus.length) skuBody.append(h('tr', {}, h('td', { colspan: 5, class: 'muted' }, 'No Brand / SKU yet. Add every brand and SKU code made with this BOM.')));
+  };
+  drawSkus();
+  const skuCard = h('div', { class: 'card' },
+    h('div', { class: 'row', style: 'margin-bottom:12px' }, h('h2', { style: 'margin:0' }, 'Brand / SKU made with this BOM'), h('span', { class: 'spacer' }),
+      h('button', { class: 'btn small ghost', onclick: () => { skus.push({ brand: '', code: '' }); drawSkus(); skuBody.querySelector('tr:last-child input').focus(); } }, '+ Add SKU')),
+    h('p', { class: 'muted', style: 'margin-top:-4px;font-size:13px' }, 'On a production order, typing the SKU chooses this product and its BOM. Removing an SKU used by old orders only hides it. Click Save BOM to keep changes.'),
+    h('div', { class: 'tablewrap' }, h('table', { class: 't' },
+      h('thead', {}, h('tr', {}, ['Sr', 'Brand name', 'SKU code', 'Used in', ''].map(x => h('th', {}, x)))), skuBody)));
+
   const err = h('div', { class: 'err' });
   const save = async () => {
     err.textContent = '';
@@ -930,7 +955,7 @@ async function viewBom(arg) {
         wastage_pct: n(l.wastage_pct) || 0, qty_per_1000: unitOf(l.material_id) === 'kg' ? v : v * 1000 };
     });
     const body = { category: cat.value, name: name.value, size: size.value, format_no: formatNo.value, std_weight_g: std.value,
-      active: active.value === '1', bom };
+      active: active.value === '1', bom, skus: skus.map(k => ({ id: k.id, code: k.code, brand: k.brand })) };
     try {
       const r = selId === 'new' ? await api('POST', '/api/admin/products', body) : await api('PUT', '/api/admin/products/' + selId, body);
       toast('BOM saved');
@@ -951,6 +976,7 @@ async function viewBom(arg) {
           h('div', { class: 'grid' }, h('label', { class: 'f' }, 'Category', cat, cats), h('label', { class: 'f' }, 'Product name', name),
             h('label', { class: 'f' }, 'Size', size), h('label', { class: 'f' }, 'Format No. (on slip)', formatNo),
             h('label', { class: 'f' }, 'Standard weight per pc (g)', std), h('label', { class: 'f' }, 'Status', active))),
+        skuCard,
         pasteCard,
         h('div', { class: 'card' },
           h('div', { class: 'row', style: 'margin-bottom:12px' }, h('h2', { style: 'margin:0' }, 'Bill of materials (per pc)'), h('span', { class: 'spacer' }),
@@ -1061,17 +1087,10 @@ async function viewUsers(arg) {
   if (editCard) editCard.scrollIntoView({ block: 'start' });
 }
 
-// ---------- machines & Brand / SKU lists (admin) ----------
+// ---------- machines list (admin). Brand / SKU names are kept on each product in the BOM master. ----------
 async function viewMasters() {
-  const [machines, skus, products] = await Promise.all([api('GET', '/api/admin/machines'), api('GET', '/api/admin/skus'), api('GET', '/api/admin/products')]);
-  const prodOpts = (cur) => {
-    const s = h('select', {}, h('option', { value: '' }, '— Any product —'),
-      products.map(p => h('option', { value: p.id }, `${p.category} — ${p.name}${p.size ? ' · ' + p.size : ''}`)));
-    s.value = cur ? String(cur) : ''; return s;
-  };
+  const machines = await api('GET', '/api/admin/machines');
   const guard = (fn) => async () => { try { await fn(); } catch (e) { toast(e.message, true); } };
-
-  // Machines
   const mName = h('input', { placeholder: 'e.g. M-02 / Pant line 1' });
   const mRows = machines.map(m => {
     const n = h('input', { value: m.name });
@@ -1081,60 +1100,14 @@ async function viewMasters() {
         h('button', { class: 'btn small ghost', onclick: guard(async () => { await api('PUT', '/api/admin/machines/' + m.id, { name: n.value }); toast('Saved'); }) }, 'Save'), ' ',
         h('button', { class: 'btn small ghost', onclick: guard(async () => { await api('PUT', '/api/admin/machines/' + m.id, { active: !m.active }); route(); }) }, m.active ? 'Hide' : 'Show')));
   });
-
-  // SKUs
-  const kCode = h('input', { placeholder: 'SKU code, e.g. BP-M-42' }), kBrand = h('input', { placeholder: 'Brand name' }), kProd = prodOpts(null);
-  const filter = h('input', { placeholder: 'Search SKUs…', style: 'max-width:280px' });
-  const kBody = h('tbody');
-  const drawSkus = () => {
-    const w = filter.value.toLowerCase();
-    kBody.replaceChildren(...skus.filter(k => !w || `${k.code} ${k.brand} ${k.product_name || ''}`.toLowerCase().includes(w)).map(k => {
-      const c = h('input', { value: k.code, style: 'min-width:110px' }), b = h('input', { value: k.brand }), p = prodOpts(k.product_id);
-      return h('tr', {}, h('td', {}, c), h('td', {}, b), h('td', { style: 'min-width:220px' }, p), h('td', { class: 'muted' }, k.used ? `${k.used} orders` : 'not used'),
-        h('td', {}, k.active ? h('span', { class: 'pill' }, 'Active') : h('span', { class: 'pill off' }, 'Hidden')),
-        h('td', { class: 'num', style: 'white-space:nowrap' },
-          h('button', { class: 'btn small ghost', onclick: guard(async () => { await api('PUT', '/api/admin/skus/' + k.id, { code: c.value, brand: b.value, product_id: p.value }); toast('Saved'); }) }, 'Save'), ' ',
-          h('button', { class: 'btn small ghost', onclick: guard(async () => { await api('PUT', '/api/admin/skus/' + k.id, { active: !k.active }); route(); }) }, k.active ? 'Hide' : 'Show')));
-    }));
-  };
-  filter.addEventListener('input', drawSkus);
-  drawSkus();
-
-  // Paste SKUs from Excel: SKU code | Brand name   (one per row)
-  const paste = h('textarea', { placeholder: 'Copy two columns from Excel — SKU code, Brand name — and paste here', style: 'min-height:90px;font-family:monospace;font-size:12px' });
-  const pasteProd = prodOpts(null);
-  const pasteNote = h('div', { class: 'muted', style: 'font-size:12px;margin:6px 0' });
-  const parsePaste = () => String(paste.value).split(/\r?\n/).map(r => r.split('\t').map(x => x.trim()))
-    .filter(c => c[0] && !/^(sku|code|sku code)$/i.test(c[0])).map(c => ({ code: c[0], brand: c[1] || '' }));
-  paste.addEventListener('input', () => { const n = parsePaste().length; pasteNote.textContent = n ? `${n} SKUs found.` : ''; });
-
-  render(h('h1', {}, 'Machines & Brand / SKU'), h('p', { class: 'sub' }, 'These lists fill the dropdowns on the production order. Hide an entry instead of deleting it — old orders keep the name they were made with.'),
-    lockNote('Admin only. Everyone else just picks from these lists.'),
+  render(h('h1', {}, 'Machines'), h('p', { class: 'sub' }, 'This list fills the machine dropdown on the production order. Hide a machine instead of deleting it — old orders keep the name they were made with. Brand / SKU names are added to each product in the BOM master.'),
+    lockNote('Admin only. Everyone else just picks from this list.'),
     h('div', { class: 'card' }, h('h2', {}, 'Machines'),
       h('div', { class: 'row', style: 'margin-bottom:12px' }, h('div', { style: 'flex:1;min-width:220px' }, mName),
         h('button', { class: 'btn', onclick: guard(async () => { await api('POST', '/api/admin/machines', { name: mName.value }); toast('Machine added'); route(); }) }, 'Add machine')),
       machines.length ? h('div', { class: 'tablewrap' }, h('table', { class: 't' },
         h('thead', {}, h('tr', {}, ['Machine No. / Name', 'Used in', 'Status', ''].map(x => h('th', {}, x)))), h('tbody', {}, mRows)))
-        : h('p', { class: 'muted' }, 'No machines yet. Add each machine once.')),
-    h('div', { class: 'card' }, h('h2', {}, 'Brand / SKU'),
-      h('div', { class: 'grid' }, h('label', { class: 'f' }, 'SKU code', kCode), h('label', { class: 'f' }, 'Brand name', kBrand),
-        h('label', { class: 'f' }, 'Product (BOM) it belongs to', kProd)),
-      h('div', { class: 'row', style: 'margin:12px 0' },
-        h('button', { class: 'btn', onclick: guard(async () => { await api('POST', '/api/admin/skus', { code: kCode.value, brand: kBrand.value, product_id: kProd.value }); toast('SKU added'); route(); }) }, 'Add SKU'),
-        h('span', { class: 'muted', style: 'font-size:12px' }, 'Link each SKU to its product: when the Plant Manager picks the SKU, the product is chosen for them, and only matching SKUs show.')),
-      h('details', { style: 'margin-bottom:14px' }, h('summary', { style: 'cursor:pointer;font-weight:700;color:var(--navy)' }, '📋 Paste many SKUs from Excel'),
-        h('div', { style: 'margin-top:10px' }, paste, pasteNote,
-          h('div', { class: 'grid' }, h('label', { class: 'f' }, 'Link all of them to product (optional)', pasteProd)),
-          h('button', { class: 'btn', style: 'margin-top:10px', onclick: guard(async () => {
-            const items = parsePaste().map(x => ({ ...x, product_id: pasteProd.value }));
-            if (!items.length) { toast('Nothing to add', true); return; }
-            const r = await api('POST', '/api/admin/skus/bulk', { items });
-            toast(`${r.added} added${r.skipped ? `, ${r.skipped} skipped (already there)` : ''}`); route();
-          }) }, 'Add these SKUs'))),
-      h('div', { class: 'row', style: 'margin-bottom:10px' }, filter),
-      skus.length ? h('div', { class: 'tablewrap' }, h('table', { class: 't' },
-        h('thead', {}, h('tr', {}, ['SKU code', 'Brand name', 'Product', 'Used in', 'Status', ''].map(x => h('th', {}, x)))), kBody))
-        : h('p', { class: 'muted' }, 'No SKUs yet.')));
+        : h('p', { class: 'muted' }, 'No machines yet. Add each machine once.')));
 }
 
 async function viewSettings() {

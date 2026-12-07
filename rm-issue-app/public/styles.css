@@ -139,7 +139,7 @@ details.card > summary { list-style: revert; }
 .pill.ty-return { background: #F1E7FA; color: #5b2a86; }
 /* Brand / SKU picker */
 .combo { position: relative; }
-.combo-list { position: absolute; z-index: 20; left: 0; right: 0; top: 100%; margin-top: 2px; background: #fff; border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 6px 18px rgba(0,0,0,.12); max-height: 260px; overflow: auto; }
+.combo-list { position: absolute; z-index: 20; left: 0; min-width: 100%; width: max-content; max-width: min(460px, 92vw); top: 100%; margin-top: 2px; background: #fff; border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 6px 18px rgba(0,0,0,.12); max-height: 260px; overflow: auto; }
 .combo-item { padding: 7px 10px; cursor: pointer; font-size: 13px; font-weight: 400; color: var(--text); }
 .combo-item.on, .combo-item:hover { background: var(--tint); }
 .combo-empty { padding: 8px 10px; color: var(--muted); font-size: 12px; font-weight: 400; }

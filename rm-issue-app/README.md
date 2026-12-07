@@ -6,8 +6,8 @@ calculates the raw material required from the BOM and prints the **RM Issue Slip
 
 ## How the work flows
 
-1. **Plant Manager** makes a **production order** for one machine and one shift: product, planned qty, machine
-   (dropdown), Brand / SKU (type to search), operator. The order number (e.g. PO-0001) is automatic and the
+1. **Plant Manager** makes a **production order** for one machine and one shift: type the Brand / SKU (this picks
+   the product and its BOM), planned qty, machine (dropdown), operator. The order number (e.g. PO-0001) is automatic and the
    location is always **RM Store**.
 2. **Store Manager** issues material against the order on **issue slips** (ISS-0001, ISS-0002 …) as many times as
    needed. Each slip records who it was **issued to**, and the date and time are set automatically (24-hour).
@@ -22,7 +22,7 @@ The order page adds up all issue and return slips: issued, returned, balance to 
 
 | | Admin | Plant Manager | Store Manager |
 | --- | --- | --- | --- |
-| BOM master, materials, machines & SKUs, settings, activity log | Yes | No | No |
+| BOM master (incl. Brand / SKU names), materials, machines, settings, activity log | Yes | No | No |
 | Users: add, edit, change role, disable, set passwords | Yes | No | No |
 | Create a production order; change plan and planned qty | Yes | Until Completed | No |
 | Make issue slips | Yes | No | Until the order is Completed |
@@ -46,11 +46,18 @@ Safeguards:
 - If two people save the same order at once, the second is stopped with "Reload".
 - There is always at least one active Admin. Login locks a username for 15 minutes after 10 wrong passwords.
 
+## Brand / SKU names
+
+Brand / SKU names are added in the **BOM master**, on each product's page ("Brand / SKU made with this BOM").
+A product can have many SKUs; each SKU code belongs to one product only. On a new production order, typing the
+SKU chooses its product and BOM. Removing an SKU that old orders used only hides it; those orders keep the name.
+
 ## Upgrading from the earlier version
 
 On first start, the new version moves issued / returned quantities typed straight onto older orders into one issue
 slip and one return slip per order (marked "entered before issue slips"), and turns typed machine names into
-entries in the machine list. Existing order numbers (e.g. RMI-0001) stay; change the prefix for new orders under
+entries in the machine list. SKUs made earlier on the separate SKU list stay linked to their product; one that
+was not linked to a product comes back when you type the same code on a product's BOM page. Existing order numbers (e.g. RMI-0001) stay; change the prefix for new orders under
 Settings (new installs use PO-).
 
 ## Qty required and Qty to issue

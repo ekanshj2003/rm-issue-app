@@ -346,8 +346,16 @@ async function main() {
 
   app.get('/api/admin/products', auth, need('bom'), wrap(async (req, res) => {
     const products = await db.all('SELECT * FROM products ORDER BY active DESC, category, name, size');
-    for (const p of products) p.bom = await bomFor(db, p.id);
+    for (const p of products) {
+      p.bom = await bomFor(db, p.id);
+      p.skus = await db.all(`SELECT k.id, k.code, k.brand, (SELECT COUNT(*) FROM slips s WHERE s.sku_id = k.id) AS used
+                             FROM skus k WHERE k.product_id = ? AND k.active = 1 ORDER BY k.brand, k.code`, [p.id]);
+    }
     res.json(products);
+  }));
+  // SKUs made in the earlier version without a product: typing the same code into a product's BOM links them.
+  app.get('/api/admin/skus/unlinked', auth, need('bom'), wrap(async (req, res) => {
+    res.json(await db.all('SELECT id, code, brand FROM skus WHERE product_id IS NULL AND active = 1 ORDER BY code'));
   }));
 
   async function saveProduct(user, id, body) {
@@ -363,6 +371,21 @@ async function main() {
       seen.add(mid);
       qty(l.qty_per_1000, 'BOM quantity', 1e6); qty(l.wastage_pct, 'Wastage %', 100);
       qty(l.width_m, 'Width', 100); qty(l.length_m, 'Length', 100);
+    }
+    // Brand / SKU names belong to the BOM: each code once, and not used by another product.
+    const skuIn = Array.isArray(body.skus) ? body.skus.slice(0, 200).map(k => ({ id: Number(k.id) || null, code: str(k.code, 40), brand: str(k.brand, 80) }))
+      .filter(k => k.code || k.brand) : null;
+    if (skuIn) {
+      const codes = new Set();
+      for (const k of skuIn) {
+        if (!k.code) throw bad(`Write the SKU code for brand ${k.brand}`);
+        const lc = k.code.toLowerCase();
+        if (codes.has(lc)) throw bad(`SKU code ${k.code} is in the list twice`);
+        codes.add(lc);
+        const other = await db.get(`SELECT k.id, p.category, p.name, p.size FROM skus k JOIN products p ON p.id = k.product_id
+                                    WHERE lower(k.code) = lower(?) AND k.product_id != ?`, [k.code, id || 0]);
+        if (other) throw bad(`SKU code ${k.code} is already used by ${other.name}${other.size ? ' · ' + other.size : ''}`);
+      }
     }
     const std = qty(body.std_weight_g, 'Standard weight', 1e5);
     const fields = [category, name, str(body.size, 20), str(body.format_no, 30), std, body.active === false ? 0 : 1, now()];
@@ -386,7 +409,35 @@ async function main() {
           [id, Number(l.material_id), i++, qty(l.qty_per_1000, 'BOM quantity', 1e6) || 0, qty(l.wastage_pct, 'Wastage %', 100) || 0,
             str(l.gsm, 20), str(l.width_mm, 20), qty(l.width_m, 'Width', 100), qty(l.length_m, 'Length', 100)]);
       }
-      await log(t, user, 'bom_saved', `${category} — ${name}${fields[2] ? ' · ' + fields[2] : ''}: ${lines.length} materials`);
+      let skuNote = '';
+      if (skuIn) {
+        const mine = await t.all('SELECT * FROM skus WHERE product_id = ?', [id]);
+        const kept = new Set();
+        // Same row if the id matches or the code is already this product's (or still unlinked from the earlier version).
+        const plan = [];
+        for (const k of skuIn) {
+          const used = new Set(plan.map(x => x.row && x.row.id));
+          const row = (k.id && mine.find(x => x.id === k.id && !used.has(x.id))) || mine.find(x => x.code.toLowerCase() === k.code.toLowerCase() && !used.has(x.id))
+            || await t.get('SELECT * FROM skus WHERE lower(code) = lower(?) AND product_id IS NULL', [k.code]);
+          plan.push({ k, row: row && !used.has(row.id) ? row : null });
+        }
+        // Park old codes first so two SKUs can swap codes without a clash.
+        for (const x of plan) if (x.row) await t.run('UPDATE skus SET code = ? WHERE id = ?', ['~' + x.row.id, x.row.id]);
+        for (const { k, row } of plan) {
+          let rid = row && row.id;
+          if (rid) await t.run('UPDATE skus SET code = ?, brand = ?, product_id = ?, active = 1 WHERE id = ?', [k.code, k.brand, id, rid]);
+          else rid = (await t.run('INSERT INTO skus (code, brand, product_id) VALUES (?, ?, ?) RETURNING id', [k.code, k.brand, id])).id;
+          kept.add(rid);
+        }
+        for (const x of mine) {
+          if (kept.has(x.id) || !x.active) continue;
+          // Removed from the BOM: hide it if old orders use it, otherwise delete.
+          if (await t.get('SELECT 1 AS x FROM slips WHERE sku_id = ?', [x.id])) await t.run('UPDATE skus SET active = 0 WHERE id = ?', [x.id]);
+          else await t.run('DELETE FROM skus WHERE id = ?', [x.id]);
+        }
+        skuNote = `, SKUs: ${skuIn.map(k => k.code).join(', ') || 'none'}`;
+      }
+      await log(t, user, 'bom_saved', `${category} — ${name}${fields[2] ? ' · ' + fields[2] : ''}: ${lines.length} materials${skuNote}`);
       return id;
     });
   }
@@ -421,12 +472,15 @@ async function main() {
                            OR lower(details) LIKE ? ORDER BY id DESC LIMIT 500`, [q, q, q, q]));
   }));
 
-  // ================= MASTERS: machines and Brand / SKU =================
+  // ================= MASTERS: machines (and the Brand / SKU names kept in the BOM master) =================
   // Everyone may read the active lists (they fill the dropdowns); only the admin changes them.
   app.get('/api/masters', auth, wrap(async (req, res) => {
     res.json({
       machines: await db.all('SELECT id, name FROM machines WHERE active = 1 ORDER BY name'),
-      skus: await db.all('SELECT id, code, brand, product_id FROM skus WHERE active = 1 ORDER BY brand, code'),
+      skus: await db.all(`SELECT k.id, k.code, k.brand, k.product_id, p.category, p.name AS product_name, p.size
+        FROM skus k JOIN products p ON p.id = k.product_id
+        WHERE k.active = 1 AND p.active = 1 AND EXISTS (SELECT 1 FROM bom_lines b WHERE b.product_id = p.id)
+        ORDER BY k.brand, k.code`),
     });
   }));
   app.get('/api/admin/machines', auth, adminOnly, wrap(async (req, res) => {
@@ -450,50 +504,6 @@ async function main() {
     const active = 'active' in req.body ? (req.body.active ? 1 : 0) : m.active;
     await db.run('UPDATE machines SET name = ?, active = ? WHERE id = ?', [name, active, m.id]);
     await log(db, req.user, 'machine_changed', `${m.name}${name !== m.name ? ' → ' + name : ''}${active !== m.active ? (active ? ', shown' : ', hidden') : ''}`);
-    res.json({ ok: true });
-  }));
-
-  const skuProduct = async (v) => {
-    if (v === '' || v === null || v === undefined) return null;
-    const p = await db.get('SELECT id FROM products WHERE id = ?', [Number(v)]);
-    if (!p) throw bad('Unknown product for this SKU');
-    return p.id;
-  };
-  app.get('/api/admin/skus', auth, adminOnly, wrap(async (req, res) => {
-    res.json(await db.all(`SELECT k.*, p.category AS product_category, p.name AS product_name, p.size AS product_size,
-                             (SELECT COUNT(*) FROM slips s WHERE s.sku_id = k.id) AS used
-                           FROM skus k LEFT JOIN products p ON p.id = k.product_id ORDER BY k.active DESC, k.brand, k.code`));
-  }));
-  app.post('/api/admin/skus', auth, adminOnly, wrap(async (req, res) => {
-    const code = str(req.body.code, 40), brand = str(req.body.brand, 80);
-    if (!code) throw bad('SKU code is required');
-    if (await db.get('SELECT 1 AS x FROM skus WHERE lower(code) = lower(?)', [code])) throw bad('That SKU code already exists');
-    const r = await db.run('INSERT INTO skus (code, brand, product_id) VALUES (?, ?, ?) RETURNING id', [code, brand, await skuProduct(req.body.product_id)]);
-    await log(db, req.user, 'sku_added', `${brand} — ${code}`);
-    res.json({ id: r.id });
-  }));
-  app.post('/api/admin/skus/bulk', auth, adminOnly, wrap(async (req, res) => {
-    let added = 0, skipped = 0;
-    for (const it of Array.isArray(req.body.items) ? req.body.items.slice(0, 500) : []) {
-      const code = str(it.code, 40), brand = str(it.brand, 80);
-      if (!code || await db.get('SELECT 1 AS x FROM skus WHERE lower(code) = lower(?)', [code])) { skipped++; continue; }
-      await db.run('INSERT INTO skus (code, brand, product_id) VALUES (?, ?, ?)', [code, brand, await skuProduct(it.product_id)]);
-      added++;
-    }
-    if (added) await log(db, req.user, 'sku_added', `${added} SKUs from Excel paste`);
-    res.json({ added, skipped });
-  }));
-  app.put('/api/admin/skus/:id', auth, adminOnly, wrap(async (req, res) => {
-    const k = await db.get('SELECT * FROM skus WHERE id = ?', [Number(req.params.id)]);
-    if (!k) return res.status(404).json({ error: 'Not found' });
-    const code = 'code' in req.body ? str(req.body.code, 40) : k.code;
-    const brand = 'brand' in req.body ? str(req.body.brand, 80) : k.brand;
-    if (!code) throw bad('SKU code is required');
-    if (await db.get('SELECT 1 AS x FROM skus WHERE lower(code) = lower(?) AND id != ?', [code, k.id])) throw bad('That SKU code already exists');
-    const pid = 'product_id' in req.body ? await skuProduct(req.body.product_id) : k.product_id;
-    const active = 'active' in req.body ? (req.body.active ? 1 : 0) : k.active;
-    await db.run('UPDATE skus SET code = ?, brand = ?, product_id = ?, active = ? WHERE id = ?', [code, brand, pid, active, k.id]);
-    await log(db, req.user, 'sku_changed', `${k.brand} — ${k.code}${code !== k.code || brand !== k.brand ? ` → ${brand} — ${code}` : ''}${active !== k.active ? (active ? ', shown' : ', hidden') : ''}`);
     res.json({ ok: true });
   }));
 
@@ -600,11 +610,11 @@ async function main() {
         const k = await db.get('SELECT * FROM skus WHERE id = ?', [Number(b.sku_id)]);
         if (!k || (!k.active && k.id !== s.sku_id)) throw bad('Choose a Brand / SKU from the list');
         const pid = productId ?? s.product_id;
-        if (k.product_id && pid && k.product_id !== pid) throw bad('This SKU belongs to a different product');
+        if (k.id !== s.sku_id && (!k.product_id || (pid && k.product_id !== pid))) throw bad('This SKU belongs to a different product');
         sku_id = k.id; brand_sku = k.brand ? `${k.brand} — ${k.code}` : k.code;
       }
     }
-    if (create && !sku_id && await db.get('SELECT 1 AS x FROM skus WHERE active = 1')) throw bad('Choose the Brand / SKU');
+    if (create && !sku_id && await db.get('SELECT 1 AS x FROM skus WHERE active = 1 AND product_id = ?', [productId])) throw bad('Choose the Brand / SKU');
 
     return { slip_date: slipDate, shift, machine_id, machine, sku_id, brand_sku, issued_from: 'RM Store', operator: v('operator', 80) };
   }
